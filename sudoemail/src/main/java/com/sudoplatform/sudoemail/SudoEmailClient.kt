@@ -11,6 +11,7 @@ import androidx.annotation.VisibleForTesting
 import com.sudoplatform.sudoapiclient.ApiClientManager
 import com.sudoplatform.sudoconfigmanager.DefaultSudoConfigManager
 import com.sudoplatform.sudoconfigmanager.SudoConfigManager
+import com.sudoplatform.sudoemail.SudoEmailClient.Companion.DEFAULT_KEY_NAMESPACE
 import com.sudoplatform.sudoemail.api.ApiClient
 import com.sudoplatform.sudoemail.keys.DefaultServiceKeyManager
 import com.sudoplatform.sudoemail.logging.LogConstants
@@ -125,7 +126,8 @@ interface SudoEmailClient : AutoCloseable {
         const val DEFAULT_KEY_NAMESPACE = "sudo-email"
         const val DEFAULT_KEYRING_SERVICE_NAME = "sudo-email"
 
-        private const val CONFIG_EMAIL_SERVICE = "emService"
+        @VisibleForTesting
+        const val CONFIG_EMAIL_SERVICE = "emService"
         private const val CONFIG_REGION = "region"
         private const val CONFIG_EMAIL_BUCKET = "bucket"
         private const val CONFIG_EMAIL_TRANSIENT_BUCKET = "transientBucket"
@@ -204,7 +206,8 @@ interface SudoEmailClient : AutoCloseable {
         private var sudoUserClient: SudoUserClient? = null
         private var apiClient: ApiClient? = null
         private var keyManager: KeyManagerInterface? = null
-        private var s3Client: S3Client? = null
+        private var s3TransientClient: S3Client? = null
+        private var s3EmailClient: S3Client? = null
         private var logger: Logger =
             Logger(LogConstants.SUDOLOG_TAG, AndroidUtilsLogDriver(LogLevel.INFO))
         private var namespace: String = DEFAULT_KEY_NAMESPACE
@@ -240,9 +243,14 @@ interface SudoEmailClient : AutoCloseable {
                 this.apiClient = apiClient
             }
 
-        fun setS3Client(s3Client: S3Client) =
+        fun setS3TransientClient(s3TransientClient: S3Client) =
             also {
-                this.s3Client = s3Client
+                this.s3TransientClient = s3TransientClient
+            }
+
+        fun setS3EmailClient(s3EmailClient: S3Client) =
+            also {
+                this.s3EmailClient = s3EmailClient
             }
 
         /**
@@ -401,8 +409,8 @@ interface SudoEmailClient : AutoCloseable {
                 sealingService = sealingService,
                 emailCryptoService = emailCryptoService,
                 notificationHandler = notificationHandler,
-                s3TransientClient = s3Client ?: DefaultS3Client(context!!, sudoUserClient!!, region, transientBucket, logger),
-                s3EmailClient = s3Client ?: DefaultS3Client(context!!, sudoUserClient!!, region, emailBucket, logger),
+                s3TransientClient = s3TransientClient ?: DefaultS3Client(context!!, sudoUserClient!!, region, transientBucket, logger),
+                s3EmailClient = s3EmailClient ?: DefaultS3Client(context!!, sudoUserClient!!, region, emailBucket, logger),
                 enforceSingletonKeyPair = enforceSingletonKeyPair,
                 allowCallerManagedKeys = allowCallerManagedKeys,
             )

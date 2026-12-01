@@ -15,12 +15,13 @@ import com.sudoplatform.sudoemail.types.Direction
 import com.sudoplatform.sudoemail.types.EmailAddress
 import com.sudoplatform.sudoemail.types.EmailMessage
 import com.sudoplatform.sudoemail.types.EmailMessageDateRange
+import com.sudoplatform.sudoemail.types.EncryptionStatus
 import com.sudoplatform.sudoemail.types.ListAPIResult
-import com.sudoplatform.sudoemail.types.PartialEmailMessage
 import com.sudoplatform.sudoemail.types.SortOrder
 import com.sudoplatform.sudoemail.types.State
 import com.sudoplatform.sudoemail.types.inputs.ListEmailAddressesInput
 import com.sudoplatform.sudoemail.types.inputs.ListEmailMessagesForEmailAddressIdInput
+import com.sudoplatform.sudoemail.types.inputs.ListEmailMessagesInput
 import io.kotlintest.fail
 import io.kotlintest.matchers.collections.shouldHaveSize
 import io.kotlintest.matchers.doubles.shouldBeGreaterThan
@@ -32,13 +33,8 @@ import io.kotlintest.matchers.types.shouldBeInstanceOf
 import io.kotlintest.shouldBe
 import io.kotlintest.shouldNotBe
 import io.kotlintest.shouldThrow
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
-import org.awaitility.Duration
-import org.awaitility.kotlin.await
-import org.awaitility.kotlin.has
-import org.awaitility.kotlin.untilCallTo
-import org.junit.After
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.Date
@@ -49,29 +45,118 @@ import java.util.UUID
  */
 @RunWith(AndroidJUnit4::class)
 class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() {
-    private val emailAddressList = mutableListOf<EmailAddress>()
+    companion object {
+        private var setupComplete = false
+        private lateinit var fromAddress: EmailAddress
+        private lateinit var toAddress: EmailAddress
+    }
 
-    @After
-    fun teardown() =
+    private val messageCount = 3
+    private val inNetworkSubjectPrefix = "listEmailMessagesForEmailAddressId In-network"
+    private val outNetworkSubjectPrefix = "listEmailMessagesForEmailAddressId Out-network"
+    private val unsubscribableSubjectPrefix = "listEmailMessagesForEmailAddressId Unsubscribable"
+    private val expectedInboundCount = if (testSentEmailBucket != null) 3 else 1
+    private val expectedOutboundMessageCount = messageCount
+    private val expectedTotalMessageCount = expectedInboundCount + expectedOutboundMessageCount
+
+    @Before
+    fun setup() =
         runTest {
-            emailAddressList.map { emailClient.deprovisionEmailAddress(it.id) }
+            if (setupComplete) return@runTest
+            val ownershipProof = sharedOwnershipProof()
+
+            fromAddress = provisionEmailAddress(emailClient, ownershipProof)
+            toAddress = provisionEmailAddress(emailClient, ownershipProof)
+            for (i in 0 until messageCount) {
+                if (i % 3 == 0) { // In-network (E2EE) message
+                    val subject = "$inNetworkSubjectPrefix $i ${UUID.randomUUID()}"
+                    val result =
+                        sendEmailMessage(
+                            emailClient,
+                            fromAddress,
+                            toAddresses =
+                                listOf(
+                                    EmailMessage.EmailAddress(toAddress.emailAddress),
+                                ),
+                            subject = subject,
+                        )
+                    result.id.isBlank() shouldBe false
+                } else if (i % 3 == 1) { // Out-network (non-E2EE) message
+                    val subject = "$outNetworkSubjectPrefix $i ${UUID.randomUUID()}"
+                    val result =
+                        sendEmailMessage(
+                            emailClient,
+                            fromAddress,
+                            toAddresses =
+                                if (testSentEmailBucket == null) {
+                                    listOf(
+                                        EmailMessage.EmailAddress(
+                                            emailAddress = successSimulatorAddress,
+                                            displayName = "Success Simulator",
+                                        ),
+                                    )
+                                } else {
+                                    listOf(
+                                        EmailMessage.EmailAddress(
+                                            emailAddress = successSimulatorAddress,
+                                            displayName = "Success Simulator",
+                                        ),
+                                        EmailMessage.EmailAddress(emailAddress = toAddress.emailAddress),
+                                    )
+                                },
+                            subject = subject,
+                        )
+                    result.id.isBlank() shouldBe false
+                } else { // Out-network with Unsubscribe
+                    val subject = "$unsubscribableSubjectPrefix $i ${UUID.randomUUID()}"
+                    val rawRfc822 =
+                        listOf(
+                            "From: ${fromAddress.emailAddress}",
+                            "To: ${if (testSentEmailBucket == null) successSimulatorAddress else toAddress.emailAddress}",
+                            "Subject: $subject",
+                            "List-Unsubscribe: <$mailtoUnsubscribe>, <$oneClickUnsubscribe>",
+                            listUnsubscribePostHeader,
+                            "MIME-Version: 1.0",
+                            "Content-Type: text/plain; charset=utf-8",
+                            "",
+                        ).joinToString("\r\n")
+                    val result = sendRawEmailMessage(fromAddress.id, rawRfc822.toByteArray())
+                    result.isBlank() shouldBe false
+                }
+            }
+
+            when (
+                val listEmailMessages =
+                    waitForMessages(
+                        expectedTotalMessageCount,
+                        ListEmailMessagesInput(),
+                    )
+            ) {
+                is ListAPIResult.Success -> {
+                    listEmailMessages.result.items.size shouldBe expectedTotalMessageCount
+                }
+
+                else -> {
+                    fail("Unexpected ListAPIResult")
+                }
+            }
+            setupComplete = true
         }
 
     @Test
-    fun listEmailMessagesForEmailAddressIdShouldReturnEmailMessageListResult() =
+    fun listEmailMessagesForEmailAddressIdShouldReturnEmptyEmailMessageListResult() =
         runTest(timeout = kotlin.time.Duration.parse("2m")) {
+            setupComplete shouldBe true
             val ownershipProof = sharedOwnershipProof()
 
             val emailAddress = provisionEmailAddress(emailClient, ownershipProof)
             emailAddress shouldNotBe null
-            emailAddressList.add(emailAddress)
 
             val input = ListEmailAddressesInput()
             when (val listEmailAddresses = emailClient.listEmailAddresses(input)) {
                 is ListAPIResult.Success -> {
                     listEmailAddresses.result.items
-                        .first()
-                        .emailAddress shouldBe emailAddress.emailAddress
+                        .find { it.emailAddress == emailAddress.emailAddress } shouldNotBe null
                 }
 
                 else -> {
@@ -79,49 +164,17 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
                 }
             }
 
-            val fromEmailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            fromEmailAddress shouldNotBe null
-            emailAddressList.add(fromEmailAddress)
-
-            val messageCount = 2
-            for (i in 0 until messageCount) {
-                sendEmailMessage(
-                    client = emailClient,
-                    fromAddress = fromEmailAddress,
-                    toAddresses = listOf(EmailMessage.EmailAddress(emailAddress = emailAddress.emailAddress)),
-                    subject =
-                        "listEmailMessagesForEmailAddressIdShouldReturnEmailMessageListResult" +
-                            " ${UUID.randomUUID()}",
-                )
-            }
-
             when (
                 val listEmailMessages =
-                    waitForMessages(
-                        messageCount,
+                    waitForMessagesByAddress(
+                        0,
                         ListEmailMessagesForEmailAddressIdInput(
                             emailAddress.id,
                         ),
                     )
             ) {
                 is ListAPIResult.Success -> {
-                    val outbound =
-                        listEmailMessages.result.items.filter {
-                            it.direction == Direction.OUTBOUND
-                        }
-                    val inbound =
-                        listEmailMessages.result.items.filter {
-                            it.direction == Direction.INBOUND
-                        }
-                    outbound.size shouldBe 0
-                    inbound.size shouldBe messageCount
-                    with(inbound[0]) {
-                        from.firstOrNull()?.emailAddress shouldBe fromEmailAddress.emailAddress
-                        to.firstOrNull()?.emailAddress shouldBe emailAddress.emailAddress
-                        hasAttachments shouldBe false
-                        size shouldBeGreaterThan 0.0
-                        date.shouldBeInstanceOf<Date>()
-                    }
+                    listEmailMessages.result.items.size shouldBe 0
                 }
 
                 else -> {
@@ -131,90 +184,52 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
         }
 
     @Test
-    fun listEmailMessagesForEmailAddressIdShouldReturnEmailMessageListResultForInNetworkMessage() =
+    fun listEmailMessagesForEmailAddressShouldReturnEmailMessageListResultOnSuccess() =
         runTest {
-            val ownershipProof = sharedOwnershipProof()
-
-            val emailAddress =
-                provisionEmailAddress(
-                    emailClient,
-                    ownershipProofToken = ownershipProof,
-                    alias = "Ted Bear",
-                )
-            emailAddress shouldNotBe null
-            emailAddressList.add(emailAddress)
-
-            val messageCount = 2
-            for (i in 0 until messageCount) {
-                val result =
-                    sendEmailMessage(
-                        emailClient,
-                        emailAddress,
-                        toAddresses =
-                            listOf(
-                                EmailMessage.EmailAddress(emailAddress.emailAddress, emailAddress.displayName),
-                            ),
-                    )
-                result.id.isBlank() shouldBe false
-            }
-
+            setupComplete shouldBe true
             when (
                 val listEmailMessages =
-                    waitForMessages(
-                        messageCount * 2,
+                    waitForMessagesByAddress(
+                        expectedOutboundMessageCount,
                         ListEmailMessagesForEmailAddressIdInput(
-                            emailAddress.id,
+                            fromAddress.id,
                         ),
                     )
             ) {
                 is ListAPIResult.Success -> {
-                    val outbound =
-                        listEmailMessages.result.items.filter {
-                            it.direction == Direction.OUTBOUND
+                    listEmailMessages.result.items.forEach {
+                        it.from.firstOrNull()?.emailAddress shouldBe fromAddress.emailAddress
+                        if (it.subject!!.startsWith(inNetworkSubjectPrefix)) {
+                            it.to shouldBe
+                                listOf(
+                                    EmailMessage.EmailAddress(
+                                        toAddress.emailAddress,
+                                        toAddress.displayName,
+                                    ),
+                                )
+                            it.encryptionStatus shouldBe EncryptionStatus.ENCRYPTED
+                            it.unsubscribe shouldBe null
+                        } else if (it.subject.startsWith(outNetworkSubjectPrefix)) {
+                            it.to.firstOrNull { to -> to.emailAddress == successSimulatorAddress } shouldNotBe null
+                            if (testSentEmailBucket != null) {
+                                it.to.firstOrNull { to -> to.emailAddress == toAddress.emailAddress } shouldNotBe null
+                            }
+                            it.encryptionStatus shouldBe EncryptionStatus.UNENCRYPTED
+                            it.unsubscribe shouldBe null
+                        } else if (it.subject.startsWith(unsubscribableSubjectPrefix)) {
+                            if (testSentEmailBucket != null) {
+                                it.to.firstOrNull { to -> to.emailAddress == toAddress.emailAddress } shouldNotBe null
+                            } else {
+                                it.to.firstOrNull { to -> to.emailAddress == successSimulatorAddress } shouldNotBe null
+                            }
+                            it.encryptionStatus shouldBe EncryptionStatus.UNENCRYPTED
+                            it.unsubscribe shouldNotBe null
+                            it.unsubscribe!!.mailto shouldBe mailtoUnsubscribe
+                            it.unsubscribe.oneClickUrl shouldBe oneClickUnsubscribe
                         }
-                    val inbound =
-                        listEmailMessages.result.items.filter {
-                            it.direction == Direction.INBOUND
-                        }
-                    outbound.size shouldBe messageCount
-                    with(outbound[0]) {
-                        from shouldBe
-                            listOf(
-                                EmailMessage.EmailAddress(
-                                    emailAddress.emailAddress,
-                                    emailAddress.displayName,
-                                ),
-                            )
-                        to shouldBe
-                            listOf(
-                                EmailMessage.EmailAddress(
-                                    emailAddress.emailAddress,
-                                    emailAddress.displayName,
-                                ),
-                            )
-                        hasAttachments shouldBe false
-                        size shouldBeGreaterThan 0.0
-                        date.shouldBeInstanceOf<Date>()
-                    }
-                    inbound.size shouldBe messageCount
-                    with(inbound[0]) {
-                        from shouldBe
-                            listOf(
-                                EmailMessage.EmailAddress(
-                                    emailAddress.emailAddress,
-                                    emailAddress.displayName,
-                                ),
-                            )
-                        to shouldBe
-                            listOf(
-                                EmailMessage.EmailAddress(
-                                    emailAddress.emailAddress,
-                                    emailAddress.displayName,
-                                ),
-                            )
-                        hasAttachments shouldBe false
-                        size shouldBeGreaterThan 0.0
-                        date.shouldBeInstanceOf<Date>()
+                        it.direction shouldBe Direction.OUTBOUND
+                        it.hasAttachments shouldBe false
+                        it.size shouldBeGreaterThan 0.0
                     }
                 }
 
@@ -227,55 +242,14 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
     @Test
     fun listEmailMessagesForEmailAddressIdShouldRespectLimit() =
         runTest(timeout = kotlin.time.Duration.parse("2m")) {
-            val ownershipProof = sharedOwnershipProof()
-
-            val emailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            emailAddress shouldNotBe null
-            emailAddressList.add(emailAddress)
-
-            val input = ListEmailAddressesInput()
-            when (val listEmailAddresses = emailClient.listEmailAddresses(input)) {
-                is ListAPIResult.Success -> {
-                    listEmailAddresses.result.items
-                        .first()
-                        .emailAddress shouldBe emailAddress.emailAddress
-                }
-
-                else -> {
-                    fail("Unexpected ListAPIResult")
-                }
-            }
-
-            val fromEmailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            fromEmailAddress shouldNotBe null
-            emailAddressList.add(fromEmailAddress)
-
-            val messageCount = 2
-            for (i in 0 until messageCount) {
-                sendEmailMessage(
-                    client = emailClient,
-                    fromAddress = fromEmailAddress,
-                    toAddresses = listOf(EmailMessage.EmailAddress(emailAddress = emailAddress.emailAddress)),
-                    subject =
-                        "listEmailMessagesForEmailAddressIdShouldRespectLimit" +
-                            " ${UUID.randomUUID()}",
-                )
-            }
-
-            // First, wait for all the messages to be there
-            waitForMessagesByAddress(
-                messageCount,
-                ListEmailMessagesForEmailAddressIdInput(
-                    emailAddressId = emailAddress.id,
-                ),
-            )
-
+            setupComplete shouldBe true
             // Now read them all paginated
             var nextToken: String? = null
+            var pageCount = 0
             do {
                 val listEmailMessagesInput =
                     ListEmailMessagesForEmailAddressIdInput(
-                        emailAddressId = emailAddress.id,
+                        emailAddressId = fromAddress.id,
                         limit = 1,
                         nextToken = nextToken,
                     )
@@ -284,69 +258,37 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
                     is ListAPIResult.Success -> {
                         listEmailMessages.result.items.size shouldBeLessThanOrEqual 1
                         nextToken = listEmailMessages.result.nextToken
+                        pageCount++
                     }
 
                     else -> {
-                        fail("Unable to list email messages for folder")
+                        fail("Unable to list email messages for address")
                     }
                 }
             } while (nextToken != null)
+            pageCount shouldBe expectedOutboundMessageCount
         }
 
     @Test
     fun listEmailMessagesForEmailAddressIdShouldRespectSortDateRange() =
         runTest(timeout = kotlin.time.Duration.parse("2m")) {
-            val ownershipProof = sharedOwnershipProof()
-
-            val emailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            emailAddress shouldNotBe null
-            emailAddressList.add(emailAddress)
-
-            val input = ListEmailAddressesInput()
-            when (val listEmailAddresses = emailClient.listEmailAddresses(input)) {
-                is ListAPIResult.Success -> {
-                    listEmailAddresses.result.items
-                        .first()
-                        .emailAddress shouldBe emailAddress.emailAddress
-                }
-
-                else -> {
-                    fail("Unexpected ListAPIResult")
-                }
-            }
-
-            val fromEmailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            fromEmailAddress shouldNotBe null
-            emailAddressList.add(fromEmailAddress)
-
-            val messageCount = 3
-            for (i in 0 until messageCount) {
-                sendEmailMessage(
-                    client = emailClient,
-                    fromAddress = fromEmailAddress,
-                    toAddresses = listOf(EmailMessage.EmailAddress(emailAddress = emailAddress.emailAddress)),
-                    subject =
-                        "listEmailMessagesForEmailAddressIdShouldRespectSortDateRange" +
-                            " ${UUID.randomUUID()}",
-                )
-            }
-
+            setupComplete shouldBe true
             val listEmailMessagesInput =
                 ListEmailMessagesForEmailAddressIdInput(
-                    emailAddressId = emailAddress.id,
+                    emailAddressId = fromAddress.id,
                     dateRange =
                         EmailMessageDateRange(
                             sortDate =
                                 DateRange(
-                                    startDate = emailAddress.createdAt,
-                                    endDate = Date(emailAddress.createdAt.time + 100000),
+                                    startDate = fromAddress.createdAt,
+                                    endDate = Date(fromAddress.createdAt.time + 100000),
                                 ),
                         ),
                 )
             when (
                 val listEmailMessages =
-                    waitForMessages(
-                        messageCount,
+                    waitForMessagesByAddress(
+                        expectedOutboundMessageCount,
                         listEmailMessagesInput,
                     )
             ) {
@@ -373,57 +315,24 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
     @Test
     fun listEmailMessagesForEmailAddressIdShouldRespectUpdatedAtDateRange() =
         runTest(timeout = kotlin.time.Duration.parse("2m")) {
-            val ownershipProof = sharedOwnershipProof()
-
-            val emailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            emailAddress shouldNotBe null
-            emailAddressList.add(emailAddress)
-
-            val input = ListEmailAddressesInput()
-            when (val listEmailAddresses = emailClient.listEmailAddresses(input)) {
-                is ListAPIResult.Success -> {
-                    listEmailAddresses.result.items
-                        .first()
-                        .emailAddress shouldBe emailAddress.emailAddress
-                }
-
-                else -> {
-                    fail("Unexpected ListAPIResult")
-                }
-            }
-
-            val fromEmailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            fromEmailAddress shouldNotBe null
-            emailAddressList.add(fromEmailAddress)
-
-            val messageCount = 2
-            for (i in 0 until messageCount) {
-                sendEmailMessage(
-                    client = emailClient,
-                    fromAddress = fromEmailAddress,
-                    toAddresses = listOf(EmailMessage.EmailAddress(emailAddress = emailAddress.emailAddress)),
-                    subject =
-                        "listEmailMessagesForEmailAddressIdShouldRespectUpdatedAtDateRange" +
-                            " ${UUID.randomUUID()}",
-                )
-            }
+            setupComplete shouldBe true
 
             val listEmailMessagesInput =
                 ListEmailMessagesForEmailAddressIdInput(
-                    emailAddressId = emailAddress.id,
+                    emailAddressId = fromAddress.id,
                     dateRange =
                         EmailMessageDateRange(
                             updatedAt =
                                 DateRange(
-                                    startDate = emailAddress.createdAt,
-                                    endDate = Date(emailAddress.createdAt.time + 100000),
+                                    startDate = fromAddress.createdAt,
+                                    endDate = Date(fromAddress.createdAt.time + 100000),
                                 ),
                         ),
                 )
             when (
                 val listEmailMessages =
-                    waitForMessages(
-                        messageCount,
+                    waitForMessagesByAddress(
+                        expectedOutboundMessageCount,
                         listEmailMessagesInput,
                     )
             ) {
@@ -431,7 +340,7 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
                     listEmailMessages.result.items.size shouldBe messageCount
                     listEmailMessages.result.nextToken shouldBe null
                     listEmailMessages.result.items.forEach {
-                        it.emailAddressId shouldBe emailAddress.id
+                        it.emailAddressId shouldBe fromAddress.id
                     }
                 }
 
@@ -444,40 +353,17 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
     @Test
     fun listEmailMessagesForEmailAddressIdShouldReturnEmptyListForOutOfDateRangeSortDate() =
         runTest {
-            val ownershipProof = sharedOwnershipProof()
-
-            val emailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            emailAddress shouldNotBe null
-            emailAddressList.add(emailAddress)
-
-            val input = ListEmailAddressesInput()
-            when (val listEmailAddresses = emailClient.listEmailAddresses(input)) {
-                is ListAPIResult.Success -> {
-                    listEmailAddresses.result.items
-                        .first()
-                        .emailAddress shouldBe emailAddress.emailAddress
-                }
-
-                else -> {
-                    fail("Unexpected ListAPIResult")
-                }
-            }
-
-            val messageCount = 2
-            for (i in 0 until messageCount) {
-                val result = sendEmailMessage(emailClient, emailAddress)
-                result.id.isBlank() shouldBe false
-            }
+            setupComplete shouldBe true
 
             val listEmailMessagesInput =
                 ListEmailMessagesForEmailAddressIdInput(
-                    emailAddressId = emailAddress.id,
+                    emailAddressId = fromAddress.id,
                     dateRange =
                         EmailMessageDateRange(
                             sortDate =
                                 DateRange(
                                     startDate = sharedSudo().createdAt,
-                                    endDate = emailAddress.createdAt,
+                                    endDate = fromAddress.createdAt,
                                 ),
                         ),
                 )
@@ -499,40 +385,17 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
     @Test
     fun listEmailMessagesForEmailAddressIdShouldReturnEmptyListForOutOfDateRangeUpdatedAtDate() =
         runTest {
-            val ownershipProof = sharedOwnershipProof()
-
-            val emailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            emailAddress shouldNotBe null
-            emailAddressList.add(emailAddress)
-
-            val input = ListEmailAddressesInput()
-            when (val listEmailAddresses = emailClient.listEmailAddresses(input)) {
-                is ListAPIResult.Success -> {
-                    listEmailAddresses.result.items
-                        .first()
-                        .emailAddress shouldBe emailAddress.emailAddress
-                }
-
-                else -> {
-                    fail("Unexpected ListAPIResult")
-                }
-            }
-
-            val messageCount = 2
-            for (i in 0 until messageCount) {
-                val result = sendEmailMessage(emailClient, emailAddress)
-                result.id.isBlank() shouldBe false
-            }
+            setupComplete shouldBe true
 
             val listEmailMessagesInput =
                 ListEmailMessagesForEmailAddressIdInput(
-                    emailAddressId = emailAddress.id,
+                    emailAddressId = fromAddress.id,
                     dateRange =
                         EmailMessageDateRange(
                             updatedAt =
                                 DateRange(
                                     startDate = sharedSudo().createdAt,
-                                    endDate = emailAddress.createdAt,
+                                    endDate = fromAddress.createdAt,
                                 ),
                         ),
                 )
@@ -554,45 +417,22 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
     @Test
     fun listEmailMessagesForEmailAddressIdShouldThrowForMultipleDateRangeSpecified() =
         runTest {
-            val ownershipProof = sharedOwnershipProof()
-
-            val emailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            emailAddress shouldNotBe null
-            emailAddressList.add(emailAddress)
-
-            val input = ListEmailAddressesInput()
-            when (val listEmailAddresses = emailClient.listEmailAddresses(input)) {
-                is ListAPIResult.Success -> {
-                    listEmailAddresses.result.items
-                        .first()
-                        .emailAddress shouldBe emailAddress.emailAddress
-                }
-
-                else -> {
-                    fail("Unexpected ListAPIResult")
-                }
-            }
-
-            val messageCount = 2
-            for (i in 0 until messageCount) {
-                val result = sendEmailMessage(emailClient, emailAddress)
-                result.id.isBlank() shouldBe false
-            }
+            setupComplete shouldBe true
 
             val listEmailMessagesInput =
                 ListEmailMessagesForEmailAddressIdInput(
-                    emailAddressId = emailAddress.id,
+                    emailAddressId = fromAddress.id,
                     dateRange =
                         EmailMessageDateRange(
                             sortDate =
                                 DateRange(
-                                    startDate = emailAddress.createdAt,
-                                    endDate = Date(emailAddress.createdAt.time + 100000),
+                                    startDate = fromAddress.createdAt,
+                                    endDate = Date(fromAddress.createdAt.time + 100000),
                                 ),
                             updatedAt =
                                 DateRange(
-                                    startDate = emailAddress.createdAt,
-                                    endDate = Date(emailAddress.createdAt.time + 100000),
+                                    startDate = fromAddress.createdAt,
+                                    endDate = Date(fromAddress.createdAt.time + 100000),
                                 ),
                         ),
                 )
@@ -604,40 +444,17 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
     @Test
     fun listEmailMessagesForEmailAddressIdShouldThrowWhenInputStartDateGreaterThanEndDateForSortDateRange() =
         runTest {
-            val ownershipProof = sharedOwnershipProof()
-
-            val emailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            emailAddress shouldNotBe null
-            emailAddressList.add(emailAddress)
-
-            val input = ListEmailAddressesInput()
-            when (val listEmailAddresses = emailClient.listEmailAddresses(input)) {
-                is ListAPIResult.Success -> {
-                    listEmailAddresses.result.items
-                        .first()
-                        .emailAddress shouldBe emailAddress.emailAddress
-                }
-
-                else -> {
-                    fail("Unexpected ListAPIResult")
-                }
-            }
-
-            val messageCount = 2
-            for (i in 0 until messageCount) {
-                val result = sendEmailMessage(emailClient, emailAddress)
-                result.id.isBlank() shouldBe false
-            }
+            setupComplete shouldBe true
 
             val listEmailMessagesInput =
                 ListEmailMessagesForEmailAddressIdInput(
-                    emailAddressId = emailAddress.id,
+                    emailAddressId = fromAddress.id,
                     dateRange =
                         EmailMessageDateRange(
                             sortDate =
                                 DateRange(
-                                    startDate = Date(emailAddress.createdAt.time + 100000),
-                                    endDate = emailAddress.createdAt,
+                                    startDate = Date(fromAddress.createdAt.time + 100000),
+                                    endDate = fromAddress.createdAt,
                                 ),
                         ),
                 )
@@ -649,40 +466,17 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
     @Test
     fun listEmailMessagesForEmailAddressIdShouldThrowWhenInputStartDateGreaterThanEndDateForUpdatedAtDateRange() =
         runTest {
-            val ownershipProof = sharedOwnershipProof()
-
-            val emailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            emailAddress shouldNotBe null
-            emailAddressList.add(emailAddress)
-
-            val input = ListEmailAddressesInput()
-            when (val listEmailAddresses = emailClient.listEmailAddresses(input)) {
-                is ListAPIResult.Success -> {
-                    listEmailAddresses.result.items
-                        .first()
-                        .emailAddress shouldBe emailAddress.emailAddress
-                }
-
-                else -> {
-                    fail("Unexpected ListAPIResult")
-                }
-            }
-
-            val messageCount = 2
-            for (i in 0 until messageCount) {
-                val result = sendEmailMessage(emailClient, emailAddress)
-                result.id.isBlank() shouldBe false
-            }
+            setupComplete shouldBe true
 
             val listEmailMessagesInput =
                 ListEmailMessagesForEmailAddressIdInput(
-                    emailAddressId = emailAddress.id,
+                    emailAddressId = fromAddress.id,
                     dateRange =
                         EmailMessageDateRange(
                             updatedAt =
                                 DateRange(
-                                    startDate = Date(emailAddress.createdAt.time + 100000),
-                                    endDate = emailAddress.createdAt,
+                                    startDate = Date(fromAddress.createdAt.time + 100000),
+                                    endDate = fromAddress.createdAt,
                                 ),
                         ),
                 )
@@ -694,58 +488,24 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
     @Test
     fun listEmailMessagesForEmailAddressIdShouldReturnEmailMessageListAscending() =
         runTest(timeout = kotlin.time.Duration.parse("2m")) {
-            val ownershipProof = sharedOwnershipProof()
-
-            val emailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            emailAddress shouldNotBe null
-            emailAddressList.add(emailAddress)
-
-            val input = ListEmailAddressesInput()
-            when (val listEmailAddresses = emailClient.listEmailAddresses(input)) {
-                is ListAPIResult.Success -> {
-                    listEmailAddresses.result.items
-                        .first()
-                        .emailAddress shouldBe emailAddress.emailAddress
-                }
-
-                else -> {
-                    fail("Unexpected ListAPIResult")
-                }
-            }
-
-            val fromEmailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            fromEmailAddress shouldNotBe null
-            emailAddressList.add(fromEmailAddress)
-
-            val messageCount = 3
-            for (i in 0 until messageCount) {
-                sendEmailMessage(
-                    client = emailClient,
-                    fromAddress = fromEmailAddress,
-                    toAddresses = listOf(EmailMessage.EmailAddress(emailAddress = emailAddress.emailAddress)),
-                    subject =
-                        "listEmailMessagesForEmailAddressIdShouldReturnEmailMessageListAscending" +
-                            " ${UUID.randomUUID()}",
-                )
-            }
-
+            setupComplete shouldBe true
             val listEmailMessagesInput =
                 ListEmailMessagesForEmailAddressIdInput(
-                    emailAddressId = emailAddress.id,
+                    emailAddressId = fromAddress.id,
                     dateRange =
                         EmailMessageDateRange(
                             sortDate =
                                 DateRange(
-                                    startDate = emailAddress.createdAt,
-                                    endDate = Date(emailAddress.createdAt.time + 100000),
+                                    startDate = fromAddress.createdAt,
+                                    endDate = Date(fromAddress.createdAt.time + 100000),
                                 ),
                         ),
                     sortOrder = SortOrder.ASC,
                 )
             when (
                 val listEmailMessages =
-                    waitForMessages(
-                        messageCount,
+                    waitForMessagesByAddress(
+                        expectedOutboundMessageCount,
                         listEmailMessagesInput,
                     )
             ) {
@@ -772,49 +532,16 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
     @Test
     fun listEmailMessagesForEmailAddressIdShouldReturnEmailMessageListDescending() =
         runTest(timeout = kotlin.time.Duration.parse("2m")) {
-            val ownershipProof = sharedOwnershipProof()
-
-            val emailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            emailAddress shouldNotBe null
-            emailAddressList.add(emailAddress)
-
-            val input = ListEmailAddressesInput()
-            when (val listEmailAddresses = emailClient.listEmailAddresses(input)) {
-                is ListAPIResult.Success -> {
-                    listEmailAddresses.result.items
-                        .first()
-                        .emailAddress shouldBe emailAddress.emailAddress
-                }
-
-                else -> {
-                    fail("Unexpected ListAPIResult")
-                }
-            }
-
-            val fromEmailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            fromEmailAddress shouldNotBe null
-            emailAddressList.add(fromEmailAddress)
-
-            val messageCount = 3
-            for (i in 0 until messageCount) {
-                sendEmailMessage(
-                    client = emailClient,
-                    fromAddress = fromEmailAddress,
-                    toAddresses = listOf(EmailMessage.EmailAddress(emailAddress = emailAddress.emailAddress)),
-                    subject =
-                        "listEmailMessagesForEmailAddressIdShouldReturnEmailMessageListDescending" +
-                            " ${UUID.randomUUID()}",
-                )
-            }
+            setupComplete shouldBe true
 
             val listEmailMessagesInput =
                 ListEmailMessagesForEmailAddressIdInput(
-                    emailAddressId = emailAddress.id,
+                    emailAddressId = fromAddress.id,
                     sortOrder = SortOrder.DESC,
                 )
             when (
                 val listEmailMessages =
-                    waitForMessages(
+                    waitForMessagesByAddress(
                         messageCount,
                         listEmailMessagesInput,
                     )
@@ -864,121 +591,70 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
     @Test
     fun listEmailMessagesForEmailAddressIdShouldReturnPartialResult() =
         runTest(timeout = kotlin.time.Duration.parse("2m")) {
-            val ownershipProof = sharedOwnershipProof()
-
-            val emailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            emailAddress shouldNotBe null
-            emailAddressList.add(emailAddress)
-
-            val input = ListEmailAddressesInput()
-            when (val listEmailAddresses = emailClient.listEmailAddresses(input)) {
-                is ListAPIResult.Success -> {
-                    listEmailAddresses.result.items
-                        .first()
-                        .emailAddress shouldBe emailAddress.emailAddress
-                }
-
-                else -> {
-                    fail("Unexpected ListAPIResult")
-                }
-            }
-
-            val fromEmailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            fromEmailAddress shouldNotBe null
-            emailAddressList.add(fromEmailAddress)
-
-            val messageCount = 2
-            for (i in 0 until messageCount) {
-                sendEmailMessage(
-                    client = emailClient,
-                    fromAddress = fromEmailAddress,
-                    toAddresses = listOf(EmailMessage.EmailAddress(emailAddress = emailAddress.emailAddress)),
-                    subject =
-                        "listEmailMessagesForEmailAddressIdShouldReturnPartialResult" +
-                            " ${UUID.randomUUID()}",
-                )
-            }
+            setupComplete shouldBe true
 
             val listEmailMessagesInput =
                 ListEmailMessagesForEmailAddressIdInput(
-                    emailAddressId = emailAddress.id,
+                    emailAddressId = fromAddress.id,
                 )
 
-            waitForMessages(messageCount, listEmailMessagesInput)
+            waitForMessagesByAddress(expectedOutboundMessageCount, listEmailMessagesInput)
 
-            // Reset client to cause key not found errors
-            emailClient.reset()
+            val keyArchive = emailClient.exportKeys()
+            try {
+                // Reset client to cause key not found errors
+                emailClient.reset()
 
-            when (
-                val listEmailMessages =
-                    emailClient.listEmailMessagesForEmailAddressId(listEmailMessagesInput)
-            ) {
-                is ListAPIResult.Partial -> {
-                    listEmailMessages.result.items.size shouldBe 0
-                    listEmailMessages.result.failed.size shouldBe messageCount
-                    listEmailMessages.result.nextToken shouldBe null
-                    listEmailMessages.result.failed[0]
-                        .cause
-                        .shouldBeInstanceOf<DeviceKeyManager.DeviceKeyManagerException.DecryptionException>()
+                when (
+                    val listEmailMessages =
+                        emailClient.listEmailMessagesForEmailAddressId(listEmailMessagesInput)
+                ) {
+                    is ListAPIResult.Partial -> {
+                        listEmailMessages.result.items.size shouldBe 0
+                        listEmailMessages.result.failed.size shouldBe expectedOutboundMessageCount
+                        listEmailMessages.result.nextToken shouldBe null
+                        listEmailMessages.result.failed[0]
+                            .cause
+                            .shouldBeInstanceOf<DeviceKeyManager.DeviceKeyManagerException.DecryptionException>()
+                    }
+
+                    else -> {
+                        emailClient.importKeys(keyArchive)
+                        fail("Unexpected ListAPIResult")
+                    }
                 }
-
-                else -> {
-                    fail("Unexpected ListAPIResult")
-                }
+            } catch (e: Exception) {
+                fail("Unexpected failure ${e.message}")
+            } finally {
+                emailClient.importKeys(keyArchive)
             }
         }
 
     @Test
     fun listEmailMessagesForEmailAddressIdShouldRespectIncludeDeletedMessagesFlag() =
         runTest(timeout = kotlin.time.Duration.parse("3m")) {
-            val ownershipProof = sharedOwnershipProof()
+            setupComplete shouldBe true
 
-            val emailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            emailAddress shouldNotBe null
-            emailAddressList.add(emailAddress)
-
-            val input = ListEmailAddressesInput()
-            when (val listEmailAddresses = emailClient.listEmailAddresses(input)) {
-                is ListAPIResult.Success -> {
-                    listEmailAddresses.result.items
-                        .first()
-                        .emailAddress shouldBe emailAddress.emailAddress
-                }
-
-                else -> {
-                    fail("Unexpected ListAPIResult")
-                }
-            }
-
-            var messageId = ""
-            val fromEmailAddress = provisionEmailAddress(emailClient, ownershipProof)
-            fromEmailAddress shouldNotBe null
-            emailAddressList.add(fromEmailAddress)
-
-            val messageCount = 3
-            for (i in 0 until messageCount) {
-                val sendResult =
-                    sendEmailMessage(
-                        client = emailClient,
-                        fromAddress = fromEmailAddress,
-                        toAddresses = listOf(EmailMessage.EmailAddress(emailAddress = emailAddress.emailAddress)),
-                        subject =
-                            "listEmailMessagesForEmailAddressIdShouldRespectIncludeDeletedMessagesFlag" +
-                                " ${UUID.randomUUID()}",
-                    )
-                messageId = sendResult.id
-            }
+            val messageId =
+                sendEmailMessage(
+                    client = emailClient,
+                    fromAddress = fromAddress,
+                    toAddresses = listOf(EmailMessage.EmailAddress(emailAddress = successSimulatorAddress)),
+                    subject =
+                        "listEmailMessagesForEmailAddressIdShouldRespectIncludeDeletedMessagesFlag" +
+                            " ${UUID.randomUUID()}",
+                ).id
             when (
                 val listEmailMessages =
-                    waitForMessages(
-                        messageCount,
+                    waitForMessagesByAddress(
+                        expectedOutboundMessageCount + 1,
                         ListEmailMessagesForEmailAddressIdInput(
-                            fromEmailAddress.id,
+                            fromAddress.id,
                         ),
                     )
             ) {
                 is ListAPIResult.Success -> {
-                    listEmailMessages.result.items shouldHaveSize messageCount
+                    listEmailMessages.result.items shouldHaveSize expectedOutboundMessageCount + 1
                 }
 
                 else -> {
@@ -992,13 +668,13 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
             // Without flag
             val inputWithoutFlag =
                 ListEmailMessagesForEmailAddressIdInput(
-                    emailAddressId = fromEmailAddress.id,
+                    emailAddressId = fromAddress.id,
                 )
             when (
                 val listEmailMessages = emailClient.listEmailMessagesForEmailAddressId(inputWithoutFlag)
             ) {
                 is ListAPIResult.Success -> {
-                    listEmailMessages.result.items shouldHaveSize messageCount - 1
+                    listEmailMessages.result.items shouldHaveSize expectedOutboundMessageCount
                 }
 
                 else -> {
@@ -1009,7 +685,7 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
             // With flag
             val inputWithFlag =
                 ListEmailMessagesForEmailAddressIdInput(
-                    emailAddressId = fromEmailAddress.id,
+                    emailAddressId = fromAddress.id,
                     includeDeletedMessages = true,
                 )
             when (
@@ -1017,7 +693,7 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
             ) {
                 is ListAPIResult.Success -> {
                     // Allowing for messages that were retried and deleted here
-                    listEmailMessages.result.items.size shouldBeGreaterThanOrEqual messageCount
+                    listEmailMessages.result.items.size shouldBeGreaterThanOrEqual expectedOutboundMessageCount
                     listEmailMessages.result.items
                         .first { it.id == messageId }
                         .state shouldBe State.DELETED
@@ -1028,20 +704,4 @@ class ListEmailMessagesForEmailAddressIdIntegrationTest : BaseIntegrationTest() 
                 }
             }
         }
-
-    /** Wait for multiple messages to arrive. */
-    private fun waitForMessages(
-        count: Int,
-        listInput: ListEmailMessagesForEmailAddressIdInput,
-    ): ListAPIResult<EmailMessage, PartialEmailMessage> =
-        await
-            .atMost(Duration.ONE_MINUTE)
-            .pollInterval(Duration.TWO_HUNDRED_MILLISECONDS)
-            .untilCallTo {
-                runBlocking {
-                    with(emailClient) {
-                        listEmailMessagesForEmailAddressId(listInput)
-                    }
-                }
-            } has { (this as ListAPIResult.Success<EmailMessage>).result.items.size == count }
 }

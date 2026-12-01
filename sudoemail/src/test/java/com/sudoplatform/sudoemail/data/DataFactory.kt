@@ -262,20 +262,25 @@ object DataFactory {
         enableEncryption,
     )
 
-    val unsealedHeaderDetailsWithDateString =
-        "{\"bcc\":[],\"to\":[{\"emailAddress\":\"foobar@unittest.org\"}],\"from\":[{\"emailAddress\":\"foobar@unittest.org\"}],\"cc\":" +
-            "[{\"emailAddress\":\"foobar@unittest.org\"}],\"replyTo\":[{\"emailAddress\":\"foobar@unittest.org\"}],\"subject\":" +
-            "\"testSubject\",\"date\":\"1970-01-01T00:00:00.002Z\",\"hasAttachments\":false}"
+    val oneclickUnsub = "https://example.com/oneclick"
+    val mailtoUnsub = "mailto:unsub@example.com"
+    val landingPageUnsub = "https://example.com/landing"
     val unsealedHeaderDetailsString =
         "{\"bcc\":[],\"to\":[{\"emailAddress\":\"foobar@unittest.org\"}],\"from\":[{\"emailAddress\":\"foobar@unittest.org\"}],\"cc\":" +
             "[{\"emailAddress\":\"foobar@unittest.org\"}],\"replyTo\":[{\"emailAddress\":\"foobar@unittest.org\"}],\"subject\":" +
             "\"testSubject\",\"hasAttachments\":false}"
-    val unsealedHeaderDetailsHasAttachmentsTrueString =
+    val unsealedHeaderDetailsWithOneClickUnsubString =
         "{\"bcc\":[],\"to\":[{\"emailAddress\":\"foobar@unittest.org\"}],\"from\":[{\"emailAddress\":\"foobar@unittest.org\"}],\"cc\":" +
-            "[],\"replyTo\":[],\"subject\":\"testSubject\",\"date\":\"1970-01-01T00:00:00.002Z\",\"hasAttachments\":true}"
-    val unsealedHeaderDetailsHasAttachmentsUnsetString =
+            "[{\"emailAddress\":\"foobar@unittest.org\"}],\"replyTo\":[{\"emailAddress\":\"foobar@unittest.org\"}],\"subject\":" +
+            "\"testSubject\",\"hasAttachments\":false,\"unsubscribe\":{\"oneClickUrl\":\"$oneclickUnsub\"}}"
+    val unsealedHeaderDetailsWithMailtoUnsubString =
         "{\"bcc\":[],\"to\":[{\"emailAddress\":\"foobar@unittest.org\"}],\"from\":[{\"emailAddress\":\"foobar@unittest.org\"}],\"cc\":" +
-            "[],\"replyTo\":[],\"subject\":\"testSubject\",\"date\":\"1970-01-01T00:00:00.002Z\"}"
+            "[{\"emailAddress\":\"foobar@unittest.org\"}],\"replyTo\":[{\"emailAddress\":\"foobar@unittest.org\"}],\"subject\":" +
+            "\"testSubject\",\"hasAttachments\":false,\"unsubscribe\":{\"mailto\":\"$mailtoUnsub\"}}"
+    val unsealedHeaderDetailsWithLandingPageUnsubString =
+        "{\"bcc\":[],\"to\":[{\"emailAddress\":\"foobar@unittest.org\"}],\"from\":[{\"emailAddress\":\"foobar@unittest.org\"}],\"cc\":" +
+            "[{\"emailAddress\":\"foobar@unittest.org\"}],\"replyTo\":[{\"emailAddress\":\"foobar@unittest.org\"}],\"subject\":" +
+            "\"testSubject\",\"hasAttachments\":false,\"unsubscribe\":{\"landingPageUrl\":\"$landingPageUnsub\"}}"
 
     fun blockEmailAddressMutationResponse(
         status: BlockEmailAddressesBulkUpdateStatus = BlockEmailAddressesBulkUpdateStatus.SUCCESS,

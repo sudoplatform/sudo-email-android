@@ -79,6 +79,7 @@ data class EmailMessage(
     val hasAttachments: Boolean,
     val encryptionStatus: EncryptionStatus,
     val date: Date? = null,
+    val unsubscribe: EmailMessageUnsubscribeHeaders? = null,
     val emailAliasId: String? = null,
 ) : Parcelable {
     /**
@@ -226,3 +227,10 @@ enum class State {
     /** API Evolution - if this occurs, it may mean you need to update the library. */
     UNKNOWN,
 }
+
+@Parcelize
+data class EmailMessageUnsubscribeHeaders(
+    val oneClickUrl: String? = null,
+    val landingPageUrl: String? = null,
+    val mailto: String? = null,
+) : Parcelable

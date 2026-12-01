@@ -31,6 +31,7 @@ import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.Directio
 import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.EmailAttachmentEntity
 import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.EmailMessageAddressEntity
 import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.EmailMessageEntity
+import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.EmailMessageUnsubscribeHeadersEntity
 import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.EmailMessageWithBodyEntity
 import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.EncryptionStatusEntity
 import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.PartialEmailMessageEntity
@@ -368,6 +369,7 @@ internal object EntityDataFactory {
         keyId: String = "keyId",
         algorithm: String = "algorithm",
         emailAliasId: String? = null,
+        unsubscribe: EmailMessageUnsubscribeHeadersEntity? = null,
     ) = EmailMessageEntity(
         id = id,
         clientRefId = clientRefId,
@@ -398,6 +400,7 @@ internal object EntityDataFactory {
         keyId = keyId,
         algorithm = algorithm,
         emailAliasId = emailAliasId,
+        unsubscribe = unsubscribe,
     )
 
     fun getPartialEmailMessageEntity(

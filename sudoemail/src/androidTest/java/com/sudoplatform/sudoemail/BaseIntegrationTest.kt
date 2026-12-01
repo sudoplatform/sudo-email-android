@@ -11,9 +11,14 @@ import android.net.Uri
 import android.os.StrictMode
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import com.sudoplatform.sudoapiclient.ApiClientManager
 import com.sudoplatform.sudoemail.BaseIntegrationTest.Companion.cachedEmailDomains
 import com.sudoplatform.sudoemail.BaseIntegrationTest.Companion.fini
+import com.sudoplatform.sudoemail.api.ApiClient
+import com.sudoplatform.sudoemail.graphql.type.S3EmailObjectInput
+import com.sudoplatform.sudoemail.internal.data.common.transformers.ErrorTransformer
 import com.sudoplatform.sudoemail.internal.util.DefaultEmailMessageDataProcessor
+import com.sudoplatform.sudoemail.s3.DefaultS3Client
 import com.sudoplatform.sudoemail.types.EmailAddress
 import com.sudoplatform.sudoemail.types.EmailAlias
 import com.sudoplatform.sudoemail.types.EmailAttachment
@@ -36,6 +41,7 @@ import com.sudoplatform.sudoemail.types.inputs.ProvisionEmailAddressInput
 import com.sudoplatform.sudoemail.types.inputs.ProvisionEmailAliasInput
 import com.sudoplatform.sudoemail.types.inputs.ScheduleSendDraftMessageInput
 import com.sudoplatform.sudoemail.types.inputs.SendEmailMessageInput
+import com.sudoplatform.sudoemail.types.inputs.SendEmailMessageViaAliasInput
 import com.sudoplatform.sudoentitlements.SudoEntitlementsClient
 import com.sudoplatform.sudoentitlementsadmin.SudoEntitlementsAdminClient
 import com.sudoplatform.sudoentitlementsadmin.types.Entitlement
@@ -66,6 +72,7 @@ import timber.log.Timber
 import java.util.Date
 import java.util.UUID
 import java.util.logging.Logger
+import com.sudoplatform.sudoemail.graphql.type.SendEmailMessageInput as SendEmailMessageGraphQlInput
 
 data class MessageDetails(
     val fromAddress: EmailAddress,
@@ -97,6 +104,10 @@ abstract class BaseIntegrationTest {
     protected val successSimulatorAddress = "success@simulator.amazonses.com"
     protected val ootoResponseSubjectPrefix = "Out of the Office: "
     protected val fromSimulatorAddress = "MAILER-DAEMON@amazonses.com"
+    protected val oneClickUnsubscribe = "https://example.com/u?id=123abc"
+    protected val mailtoUnsubscribe = "mailto:unsub@example.com"
+    protected val landingPageUnsubscribe = "https://example.com/u"
+    protected val listUnsubscribePostHeader = "List-Unsubscribe-Post: List-Unsubscribe=One-Click"
     protected val uuidRegex =
         Regex("[0-9a-fA-F]{8}\\b-[0-9a-fA-F]{4}\\b-[0-9a-fA-F]{4}\\b-[0-9a-fA-F]{4}\\b-[0-9a-fA-F]{12}\$")
     protected val serviceQuotaExceededErrorMessage = "Daily message quota exceeded."
@@ -134,6 +145,9 @@ abstract class BaseIntegrationTest {
          */
         @JvmStatic
         private var sharedSudoInstance: Sudo? = null
+
+        @JvmStatic
+        private val clientConfig = SudoEmailClient.readConfiguration(context, logger)
 
         @JvmStatic
         protected val entitlements =
@@ -174,6 +188,23 @@ abstract class BaseIntegrationTest {
                 .setContext(context)
                 .setSudoUserClient(userClient)
                 .build()
+        }
+
+        @JvmStatic
+        protected val apiClient by lazy {
+            ApiClient(
+                ApiClientManager.getClient(
+                    context,
+                    userClient,
+                    SudoEmailClient.CONFIG_EMAIL_SERVICE,
+                ),
+                logger,
+            )
+        }
+
+        @JvmStatic
+        protected val s3TransientClient by lazy {
+            DefaultS3Client(context, userClient, clientConfig.region, clientConfig.transientBucket, logger)
         }
 
         @JvmStatic
@@ -281,10 +312,11 @@ abstract class BaseIntegrationTest {
                     .builder()
                     .setContext(context)
                     .setSudoUserClient(userClient)
+                    .setApiClient(apiClient)
+                    .setS3TransientClient(s3TransientClient)
                     .setLogger(logger)
                     .build()
 
-            val clientConfig = SudoEmailClient.readConfiguration(context, logger)
             testSentEmailBucket = clientConfig.testSentEmailBucket
             region = clientConfig.region
 
@@ -363,7 +395,31 @@ abstract class BaseIntegrationTest {
     protected suspend fun getAliasDomains(client: SudoEmailClient): List<String> =
         client.listEmailDomains().filter { it.isAliasDomain }.map { it.domain }
 
-    protected suspend fun listEmailDomains(client: SudoEmailClient): List<EmailDomain> = client.listEmailDomains()
+    protected suspend fun sendRawEmailMessage(
+        emailAddressId: String,
+        rawRfc822Data: ByteArray,
+    ): String {
+        val objectId = "${DefaultS3Client.constructS3PrefixForEmailAddress(emailAddressId)}/${UUID.randomUUID()}"
+        val key = s3TransientClient.upload(rawRfc822Data, objectId)
+        val mutationResponse =
+            apiClient.sendEmailMessageMutation(
+                SendEmailMessageGraphQlInput(
+                    emailAddressId = emailAddressId,
+                    message =
+                        S3EmailObjectInput(
+                            key = key,
+                            region = region!!,
+                            bucket = clientConfig.transientBucket,
+                        ),
+                ),
+            )
+
+        if (mutationResponse.hasErrors()) {
+            logger.error("errors = ${mutationResponse.errors}")
+            throw ErrorTransformer.interpretEmailMessageError(mutationResponse.errors.first())
+        }
+        return mutationResponse.data.sendEmailMessageV2.sendEmailMessageResult.id
+    }
 
     protected fun generateSafeLocalPart(prefix: String? = null): String {
         val safePrefix = prefix ?: "safe-"
@@ -508,6 +564,54 @@ abstract class BaseIntegrationTest {
                 forwardingMessageId,
             )
         return client.sendEmailMessage(sendEmailMessageInput)
+    }
+
+    protected suspend fun sendAliasedEmailMessage(
+        client: SudoEmailClient,
+        fromAlias: EmailAlias,
+        toAddresses: List<EmailMessage.EmailAddress> =
+            listOf(
+                EmailMessage.EmailAddress(
+                    successSimulatorAddress,
+                ),
+            ),
+        ccAddresses: List<EmailMessage.EmailAddress> = emptyList(),
+        bccAddresses: List<EmailMessage.EmailAddress> = emptyList(),
+        replyToAddresses: List<EmailMessage.EmailAddress> = emptyList(),
+        body: String? = null,
+        attachments: List<EmailAttachment> = emptyList(),
+        inlineAttachments: List<EmailAttachment> = emptyList(),
+        subject: String? = null,
+        replyingMessageId: String? = null,
+        forwardingMessageId: String? = null,
+    ): SendEmailMessageResult {
+        val messageSubject = subject ?: "Hello ${UUID.randomUUID()}"
+        val emailBody =
+            body ?: buildString {
+                for (i in 0 until 500) {
+                    appendLine("Body of message ${UUID.randomUUID()}")
+                }
+            }
+        val emailMessageHeader =
+            InternetMessageFormatHeader(
+                EmailMessage.EmailAddress(fromAlias.aliasAddress),
+                toAddresses,
+                ccAddresses,
+                bccAddresses,
+                replyToAddresses,
+                messageSubject,
+            )
+        val sendEmailMessageInput =
+            SendEmailMessageViaAliasInput(
+                fromAlias.id,
+                emailMessageHeader,
+                emailBody,
+                attachments,
+                inlineAttachments,
+                replyingMessageId,
+                forwardingMessageId,
+            )
+        return client.sendEmailMessageViaAlias(sendEmailMessageInput)
     }
 
     private suspend fun checkForMatchingMessage(

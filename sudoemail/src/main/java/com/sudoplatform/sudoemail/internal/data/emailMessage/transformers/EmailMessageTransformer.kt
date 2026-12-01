@@ -20,6 +20,7 @@ import com.sudoplatform.sudoemail.internal.domain.entities.common.SealedAttribut
 import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.DirectionEntity
 import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.EmailMessageAddressEntity
 import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.EmailMessageEntity
+import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.EmailMessageUnsubscribeHeadersEntity
 import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.EncryptionStatusEntity
 import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.PartialEmailMessageEntity
 import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.SealedEmailMessageEntity
@@ -28,6 +29,7 @@ import com.sudoplatform.sudoemail.internal.util.toDate
 import com.sudoplatform.sudoemail.keys.DeviceKeyManager
 import com.sudoplatform.sudoemail.types.Direction
 import com.sudoplatform.sudoemail.types.EmailMessage
+import com.sudoplatform.sudoemail.types.EmailMessageUnsubscribeHeaders
 import com.sudoplatform.sudoemail.types.EncryptionStatus
 import com.sudoplatform.sudoemail.types.PartialEmailMessage
 import com.sudoplatform.sudoemail.types.State
@@ -45,6 +47,7 @@ internal data class EmailHeaderDetails(
     val date: Date? = null,
     val inReplyTo: String? = null,
     val references: List<String>? = null,
+    val unsubscribe: EmailMessageUnsubscribeHeadersEntity? = null,
 )
 
 internal object EmailMessageTransformer {
@@ -129,6 +132,7 @@ internal object EmailMessageTransformer {
             date = unsealedRfc822Header.date,
             keyId = sealedEmailMessage.rfc822Header.keyId,
             algorithm = sealedEmailMessage.rfc822Header.algorithm,
+            unsubscribe = unsealedRfc822Header.unsubscribe,
             emailAliasId = sealedEmailMessage.emailAliasId,
         )
     }
@@ -161,6 +165,7 @@ internal object EmailMessageTransformer {
             hasAttachments = entity.hasAttachments,
             encryptionStatus = entity.encryptionStatus.toEncryptionStatus(),
             date = entity.date,
+            unsubscribe = entity.unsubscribe?.toEmailMessageUnsubscribeHeaders(),
             emailAliasId = entity.emailAliasId,
         )
 
@@ -309,5 +314,12 @@ internal object EmailMessageTransformer {
         SealedEmailMessageEntity.Rfc822DataAttributes(
             bucket = this.bucket,
             key = this.key,
+        )
+
+    private fun EmailMessageUnsubscribeHeadersEntity.toEmailMessageUnsubscribeHeaders(): EmailMessageUnsubscribeHeaders =
+        EmailMessageUnsubscribeHeaders(
+            oneClickUrl = this.oneClickUrl,
+            landingPageUrl = this.landingPageUrl,
+            mailto = this.mailto,
         )
 }

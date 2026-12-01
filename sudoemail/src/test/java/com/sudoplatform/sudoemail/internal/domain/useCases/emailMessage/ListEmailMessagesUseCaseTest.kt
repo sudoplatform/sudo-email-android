@@ -81,6 +81,21 @@ class ListEmailMessagesUseCaseTest : BaseTests() {
         )
     }
 
+    private val sealedEmailMessage3 by before {
+        EntityDataFactory.getSealedEmailMessageEntity(
+            id = "message-id-3",
+            emailAddressId = mockEmailAddressId,
+            rfc822Header =
+                SealedAttributeEntity(
+                    keyId = mockKeyId,
+                    algorithm = mockAlgorithm,
+                    base64EncodedSealedData = mockSeal(DataFactory.unsealedHeaderDetailsString),
+                    plainTextType = "string",
+                ),
+            encryptionStatus = EncryptionStatusEntity.UNENCRYPTED,
+        )
+    }
+
     override val mockKeyManager by before {
         mock<KeyManagerInterface>().stub {
             on { decryptWithPrivateKey(anyString(), any(), any()) } doReturn ByteArray(42)
@@ -252,6 +267,70 @@ class ListEmailMessagesUseCaseTest : BaseTests() {
             }
 
             verify(mockEmailMessageService).list(any())
+        }
+
+    @Test
+    fun `execute() should return proper values when unsubscribe headers are set`() =
+        runTest {
+            mockEmailMessageService.stub {
+                onBlocking { list(any()) } doReturn
+                    ListEmailMessagesOutput(
+                        items = listOf(sealedEmailMessage1, sealedEmailMessage2, sealedEmailMessage3),
+                        nextToken = null,
+                    )
+            }
+            mockKeyManager.stub {
+                on {
+                    decryptWithSymmetricKey(
+                        any<ByteArray>(),
+                        any<ByteArray>(),
+                    )
+                } doAnswer {
+                    DataFactory.unsealedHeaderDetailsWithMailtoUnsubString.toByteArray()
+                } doAnswer {
+                    DataFactory.unsealedHeaderDetailsWithLandingPageUnsubString.toByteArray()
+                } doAnswer {
+                    DataFactory.unsealedHeaderDetailsWithOneClickUnsubString.toByteArray()
+                }
+            }
+            val input =
+                ListEmailMessagesUseCaseInput(
+                    dateRange = null,
+                    limit = 10,
+                    nextToken = null,
+                    sortOrder = SortOrderEntity.DESC,
+                    includeDeletedMessages = false,
+                )
+
+            val result = useCase.execute(input)
+
+            result shouldNotBe null
+            when (result) {
+                is ListAPIResultEntity.Success -> {
+                    val successResult = result.result
+                    successResult.items.size shouldBe 3
+                    successResult.items[0].id shouldBe sealedEmailMessage1.id
+                    successResult.items[0].unsubscribe?.mailto shouldBe DataFactory.mailtoUnsub
+                    successResult.items[1].id shouldBe sealedEmailMessage2.id
+                    successResult.items[1].unsubscribe?.landingPageUrl shouldBe DataFactory.landingPageUnsub
+                    successResult.items[2].id shouldBe sealedEmailMessage3.id
+                    successResult.items[2].unsubscribe?.oneClickUrl shouldBe DataFactory.oneclickUnsub
+                    successResult.nextToken shouldBe null
+                }
+                else -> {
+                    fail("Unexpected ListAPIResult")
+                }
+            }
+
+            verify(mockEmailMessageService).list(
+                check { request ->
+                    request.limit shouldBe 10
+                    request.sortOrder shouldBe SortOrderEntity.DESC
+                    request.includeDeletedMessages shouldBe false
+                },
+            )
+            verify(mockKeyManager, times(3)).decryptWithPrivateKey(anyString(), any(), any())
+            verify(mockKeyManager, times(3)).decryptWithSymmetricKey(any<ByteArray>(), any<ByteArray>())
         }
 
     @Test

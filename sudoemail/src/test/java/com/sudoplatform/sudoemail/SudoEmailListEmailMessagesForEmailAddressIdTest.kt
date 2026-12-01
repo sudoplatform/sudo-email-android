@@ -6,6 +6,7 @@
 
 package com.sudoplatform.sudoemail
 
+import com.sudoplatform.sudoemail.data.DataFactory
 import com.sudoplatform.sudoemail.data.EntityDataFactory
 import com.sudoplatform.sudoemail.internal.data.common.mechanisms.Unsealer
 import com.sudoplatform.sudoemail.internal.data.emailMessage.transformers.EmailMessageTransformer
@@ -14,6 +15,7 @@ import com.sudoplatform.sudoemail.internal.domain.entities.common.ListPartialRes
 import com.sudoplatform.sudoemail.internal.domain.entities.common.ListSuccessResultEntity
 import com.sudoplatform.sudoemail.internal.domain.entities.common.PartialResultEntity
 import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.EmailMessageEntity
+import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.EmailMessageUnsubscribeHeadersEntity
 import com.sudoplatform.sudoemail.internal.domain.useCases.UseCaseFactory
 import com.sudoplatform.sudoemail.internal.domain.useCases.emailMessage.ListEmailMessagesUseCase
 import com.sudoplatform.sudoemail.keys.DefaultServiceKeyManager
@@ -536,6 +538,74 @@ class SudoEmailListEmailMessagesForEmailAddressIdTest : BaseTests() {
                     useCaseInput.emailAddressId shouldBe emailAddressId
                     useCaseInput.emailFolderId shouldBe null
                     useCaseInput.includeDeletedMessages shouldBe true
+                },
+            )
+        }
+
+    @Test
+    fun `listEmailMessagesForEmailAddressId() should return results with unsubscribe headers set`() =
+        runTest {
+            val unsealedEmailMessage1 =
+                EntityDataFactory.getEmailMessageEntity(
+                    id = "messageId1",
+                    emailAddressId = emailAddressId,
+                    unsubscribe =
+                        EmailMessageUnsubscribeHeadersEntity(
+                            oneClickUrl = DataFactory.oneclickUnsub,
+                            mailto = DataFactory.mailtoUnsub,
+                        ),
+                )
+            val unsealedEmailMessage2 =
+                EntityDataFactory.getEmailMessageEntity(
+                    id = "messageId2",
+                    emailAddressId = emailAddressId,
+                    unsubscribe =
+                        EmailMessageUnsubscribeHeadersEntity(
+                            landingPageUrl = DataFactory.landingPageUnsub,
+                        ),
+                )
+            mockUseCase.stub {
+                onBlocking {
+                    execute(any())
+                } doAnswer {
+                    ListAPIResultEntity.Success(
+                        ListSuccessResultEntity(
+                            items = listOf(unsealedEmailMessage1, unsealedEmailMessage2),
+                            nextToken = null,
+                        ),
+                    )
+                }
+            }
+            val deferredResult =
+                async(StandardTestDispatcher(testScheduler)) {
+                    client.listEmailMessagesForEmailAddressId(input)
+                }
+            deferredResult.start()
+            val listEmailMessages = deferredResult.await()
+
+            listEmailMessages shouldNotBe null
+            when (listEmailMessages) {
+                is ListAPIResult.Success -> {
+                    listEmailMessages.result.items.isEmpty() shouldBe false
+                    listEmailMessages.result.items.size shouldBe 2
+                    listEmailMessages.result.nextToken shouldBe null
+
+                    listEmailMessages.result.items[0] shouldBe EmailMessageTransformer.entityToApi(unsealedEmailMessage1)
+                    listEmailMessages.result.items[1] shouldBe EmailMessageTransformer.entityToApi(unsealedEmailMessage2)
+                }
+
+                else -> {
+                    fail("Unexpected ListAPIResult")
+                }
+            }
+
+            verify(mockUseCaseFactory).createListEmailMessagesUseCase()
+            verify(mockUseCase).execute(
+                check { useCaseInput ->
+                    useCaseInput.emailAddressId shouldBe emailAddressId
+                    useCaseInput.emailFolderId shouldBe null
+                    useCaseInput.nextToken shouldBe null
+                    useCaseInput.limit shouldBe SudoEmailClient.DEFAULT_EMAIL_MESSAGE_LIMIT
                 },
             )
         }
