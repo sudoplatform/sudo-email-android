@@ -242,6 +242,60 @@ class UpdateDraftEmailMessageIntegrationTest : BaseIntegrationTest() {
         }
 
     @Test
+    fun updateDraftEmailMessageShouldUpgradeLegacyDraftToPerDraftKey() =
+        runTest {
+            val ownershipProof = sharedOwnershipProof()
+
+            val emailAddress = provisionEmailAddress(emailClient, ownershipProof)
+            emailAddress shouldNotBe null
+            emailAddressList.add(emailAddress)
+
+            val rfc822Data =
+                DefaultEmailMessageDataProcessor(context).encodeToInternetMessageData(
+                    from = emailAddress.emailAddress,
+                    to = listOf(successSimulatorAddress),
+                    subject = "Legacy draft",
+                )
+
+            val createDraftInput =
+                CreateDraftEmailMessageInput(
+                    rfc822Data = rfc822Data,
+                    senderEmailAddressId = emailAddress.id,
+                )
+            val draftId = emailClient.createDraftEmailMessage(createDraftInput)
+
+            // Rewrite the draft's S3 object as if it had been sealed directly with the device
+            // key, as drafts were before per-draft keys existed.
+            overwriteDraftAsLegacyFormat(emailAddress.id, draftId, rfc822Data)
+
+            val updatedRfc822Data =
+                DefaultEmailMessageDataProcessor(context).encodeToInternetMessageData(
+                    from = emailAddress.emailAddress,
+                    to = listOf(successSimulatorAddress),
+                    subject = "Legacy draft updated",
+                )
+
+            val updateDraftEmailMessageInput =
+                UpdateDraftEmailMessageInput(
+                    id = draftId,
+                    rfc822Data = updatedRfc822Data,
+                    senderEmailAddressId = emailAddress.id,
+                )
+            val updateRes = emailClient.updateDraftEmailMessage(updateDraftEmailMessageInput)
+
+            updateRes shouldBe draftId
+
+            val updatedDraftMessage = emailClient.getDraftEmailMessage(GetDraftEmailMessageInput(updateRes, emailAddress.id))
+            updatedDraftMessage.id shouldBe draftId
+
+            val parsedUpdatedDraftEmailMessage =
+                DefaultEmailMessageDataProcessor(context).parseInternetMessageData(updatedDraftMessage.rfc822Data)
+            parsedUpdatedDraftEmailMessage.to shouldContain successSimulatorAddress
+            parsedUpdatedDraftEmailMessage.from shouldContain emailAddress.emailAddress
+            parsedUpdatedDraftEmailMessage.subject shouldBe "Legacy draft updated"
+        }
+
+    @Test
     fun updateDraftEmailMessageShouldThrowNotFoundErrorWhenEmailAliasNotPassedForDraftCreatedWithOne() =
         runTest {
             val config = emailClient.getConfigurationData()

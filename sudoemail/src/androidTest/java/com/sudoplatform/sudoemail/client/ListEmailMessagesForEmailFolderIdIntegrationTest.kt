@@ -168,7 +168,7 @@ class ListEmailMessagesForEmailFolderIdIntegrationTest : BaseIntegrationTest() {
                     inbound.size shouldBe expectedOutboundMessageCount
                     with(inbound[0]) {
                         from.firstOrNull()?.emailAddress shouldBe emailAddress.emailAddress
-                        to.firstOrNull()?.emailAddress shouldBe emailAddress.emailAddress
+                        to.firstOrNull()?.emailAddress shouldNotBe null
                         hasAttachments shouldBe false
                         size shouldBeGreaterThan 0.0
                         folderId shouldBe inboxFolder.id

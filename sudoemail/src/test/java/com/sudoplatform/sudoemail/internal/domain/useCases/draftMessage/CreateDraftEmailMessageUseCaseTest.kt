@@ -17,8 +17,6 @@ import com.sudoplatform.sudoemail.internal.domain.entities.emailAddress.EmailAdd
 import com.sudoplatform.sudoemail.internal.util.EmailMessageDataProcessor
 import com.sudoplatform.sudoemail.keys.ServiceKeyManager
 import com.sudoplatform.sudoemail.secure.EmailCryptoService
-import com.sudoplatform.sudoemail.secure.SealingService
-import com.sudoplatform.sudokeymanager.KeyNotFoundException
 import io.kotlintest.matchers.string.shouldContain
 import io.kotlintest.shouldBe
 import io.kotlintest.shouldNotBe
@@ -75,20 +73,22 @@ class CreateDraftEmailMessageUseCaseTest : BaseTests() {
     }
 
     private val mockServiceKeyManager by before {
-        mock<ServiceKeyManager>().stub {
-            on { getCurrentSymmetricKeyId() } doReturn mockSymmetricKeyId
-        }
+        mock<ServiceKeyManager>()
     }
 
-    private val mockSealingService by before {
-        mock<SealingService>()
+    private val mockSaveDraftEmailMessageUseCaseResult by before {
+        SaveDraftEmailMessageUseCaseResult(
+            s3Key = "s3Key",
+            perDraftKey = ByteArray(32),
+            metadataObject = emptyMap(),
+        )
     }
 
     private val mockSaveDraftEmailMessageUseCase by before {
         mock<SaveDraftEmailMessageUseCase>().stub {
             onBlocking {
                 execute(any())
-            } doReturn "s3Key"
+            } doReturn mockSaveDraftEmailMessageUseCaseResult
         }
     }
 
@@ -99,7 +99,6 @@ class CreateDraftEmailMessageUseCaseTest : BaseTests() {
             configurationDataService = mockConfigurationDataService,
             emailMessageDataProcessor = mockEmailMessageDataProcessor,
             serviceKeyManager = mockServiceKeyManager,
-            sealingService = mockSealingService,
             logger = mockLogger,
             saveDraftEmailMessageUseCase = mockSaveDraftEmailMessageUseCase,
         )
@@ -115,7 +114,6 @@ class CreateDraftEmailMessageUseCaseTest : BaseTests() {
             mockEmailMessageDataProcessor,
             mockEmailCryptoService,
             mockServiceKeyManager,
-            mockSealingService,
             mockSaveDraftEmailMessageUseCase,
         )
     }
@@ -139,12 +137,10 @@ class CreateDraftEmailMessageUseCaseTest : BaseTests() {
                     it.id shouldBe senderEmailAddressId
                 },
             )
-            verify(mockServiceKeyManager).getCurrentSymmetricKeyId()
             verify(mockSaveDraftEmailMessageUseCase).execute(
                 check {
                     it.s3Key shouldContain senderEmailAddressId
                     it.s3Key shouldContain draftId
-                    it.symmetricKeyId shouldBe mockSymmetricKeyId
                     it.rfc822Data shouldBe rfc822Data
                 },
             )
@@ -171,13 +167,11 @@ class CreateDraftEmailMessageUseCaseTest : BaseTests() {
                     it.id shouldBe senderEmailAddressId
                 },
             )
-            verify(mockServiceKeyManager).getCurrentSymmetricKeyId()
             verify(mockSaveDraftEmailMessageUseCase).execute(
                 check {
                     it.s3Key shouldContain senderEmailAddressId
                     it.s3Key shouldContain draftId
                     it.s3Key shouldContain emailAliasId
-                    it.symmetricKeyId shouldBe mockSymmetricKeyId
                     it.rfc822Data shouldBe rfc822Data
                 },
             )
@@ -207,30 +201,6 @@ class CreateDraftEmailMessageUseCaseTest : BaseTests() {
         }
 
     @Test
-    fun `execute() should throw when symmetric key not found`() =
-        runTest {
-            mockServiceKeyManager.stub {
-                on { getCurrentSymmetricKeyId() } doReturn null
-            }
-
-            val input =
-                CreateDraftEmailMessageUseCaseInput(
-                    emailAddressId = senderEmailAddressId,
-                    rfc822Data = rfc822Data,
-                )
-
-            val exception =
-                shouldThrow<KeyNotFoundException> {
-                    useCase.execute(input)
-                }
-
-            exception.message shouldBe StringConstants.SYMMETRIC_KEY_NOT_FOUND_ERROR_MSG
-
-            verify(mockEmailAddressService).get(any())
-            verify(mockServiceKeyManager).getCurrentSymmetricKeyId()
-        }
-
-    @Test
     fun `execute() should throw when SaveDraftEmailMessageUseCase fails`() =
         runTest {
             mockSaveDraftEmailMessageUseCase.stub {
@@ -248,11 +218,9 @@ class CreateDraftEmailMessageUseCaseTest : BaseTests() {
             }
 
             verify(mockEmailAddressService).get(any())
-            verify(mockServiceKeyManager).getCurrentSymmetricKeyId()
             verify(mockSaveDraftEmailMessageUseCase).execute(
                 check {
                     it.s3Key shouldContain senderEmailAddressId
-                    it.symmetricKeyId shouldBe mockSymmetricKeyId
                     it.rfc822Data shouldBe rfc822Data
                 },
             )

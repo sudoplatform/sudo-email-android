@@ -11,8 +11,8 @@ import com.sudoplatform.sudoemail.internal.domain.entities.draftMessage.DraftEma
 import com.sudoplatform.sudoemail.internal.domain.entities.emailAddress.EmailAddressService
 import com.sudoplatform.sudoemail.internal.domain.entities.emailAddress.ListEmailAddressesRequest
 import com.sudoplatform.sudoemail.internal.util.EmailMessageDataProcessor
+import com.sudoplatform.sudoemail.keys.ServiceKeyManager
 import com.sudoplatform.sudoemail.secure.EmailCryptoService
-import com.sudoplatform.sudoemail.secure.SealingService
 import com.sudoplatform.sudologging.Logger
 import kotlinx.coroutines.coroutineScope
 
@@ -23,7 +23,8 @@ import kotlinx.coroutines.coroutineScope
  *
  * @property draftEmailMessageService [DraftEmailMessageService] Service for draft message operations.
  * @property emailAddressService [EmailAddressService] Service for email address operations.
- * @property sealingService [SealingService] Service for unsealing/decrypting data.
+ * @property serviceKeyManager [ServiceKeyManager] Manager for raw symmetric key decryption, used to
+ *  unwrap a draft's per-draft key.
  * @property emailMessageDataProcessor [EmailMessageDataProcessor] Processor for email message data.
  * @property emailCryptoService [EmailCryptoService] Service for email cryptographic operations.
  * @property logger [Logger] Logger for debugging.
@@ -32,14 +33,14 @@ import kotlinx.coroutines.coroutineScope
 internal class ListDraftEmailMessagesUseCase(
     private val draftEmailMessageService: DraftEmailMessageService,
     private val emailAddressService: EmailAddressService,
-    private val sealingService: SealingService,
+    private val serviceKeyManager: ServiceKeyManager,
     private val emailMessageDataProcessor: EmailMessageDataProcessor,
     private val emailCryptoService: EmailCryptoService,
     private val logger: Logger,
     private val getDraftEmailMessageUseCase: GetDraftEmailMessageUseCase =
         GetDraftEmailMessageUseCase(
             draftEmailMessageService = draftEmailMessageService,
-            sealingService = sealingService,
+            serviceKeyManager = serviceKeyManager,
             emailMessageDataProcessor = emailMessageDataProcessor,
             emailCryptoService = emailCryptoService,
             logger = logger,

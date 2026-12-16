@@ -18,12 +18,13 @@ import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.EmailAtt
 import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.SimplifiedEmailMessageEntity
 import com.sudoplatform.sudoemail.internal.util.EmailMessageDataProcessor
 import com.sudoplatform.sudoemail.keys.DeviceKeyManager
+import com.sudoplatform.sudoemail.keys.ServiceKeyManager
 import com.sudoplatform.sudoemail.s3.DefaultS3Client
 import com.sudoplatform.sudoemail.secure.EmailCryptoService
-import com.sudoplatform.sudoemail.secure.SealingService
 import com.sudoplatform.sudoemail.secure.types.LEGACY_BODY_CONTENT_ID
 import com.sudoplatform.sudoemail.secure.types.LEGACY_KEY_EXCHANGE_CONTENT_ID
 import com.sudoplatform.sudoemail.secure.types.SecureEmailAttachmentType
+import com.sudoplatform.sudokeymanager.KeyNotFoundException
 import io.kotlintest.shouldBe
 import io.kotlintest.shouldThrow
 import kotlinx.coroutines.test.runTest
@@ -107,18 +108,17 @@ class GetDraftEmailMessageUseCaseTest : BaseTests() {
         }
     }
 
-    private val mockSealingService by before {
-        mock<SealingService>().stub {
-            on {
-                unsealString(any(), any())
-            } doReturn rfc822Data
+    private val mockServiceKeyManager by before {
+        mock<ServiceKeyManager>().stub {
+            on { getSymmetricKeyData(any()) } doReturn ByteArray(32)
+            on { decryptWithSymmetricKeyId(any(), any()) } doReturn rfc822Data
         }
     }
 
     private val useCase by before {
         GetDraftEmailMessageUseCase(
             draftEmailMessageService = mockDraftEmailMessageService,
-            sealingService = mockSealingService,
+            serviceKeyManager = mockServiceKeyManager,
             emailMessageDataProcessor = mockEmailMessageDataProcessor,
             emailCryptoService = mockEmailCryptoService,
             logger = mockLogger,
@@ -134,7 +134,7 @@ class GetDraftEmailMessageUseCaseTest : BaseTests() {
             mockEmailAddressService,
             mockEmailMessageDataProcessor,
             mockEmailCryptoService,
-            mockSealingService,
+            mockServiceKeyManager,
         )
     }
 
@@ -160,7 +160,8 @@ class GetDraftEmailMessageUseCaseTest : BaseTests() {
                     it.s3Key shouldBe mockS3Key
                 },
             )
-            verify(mockSealingService).unsealString(any(), any())
+            verify(mockServiceKeyManager).getSymmetricKeyData(mockSymmetricKeyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(any(), any())
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(any())
         }
 
@@ -211,7 +212,8 @@ class GetDraftEmailMessageUseCaseTest : BaseTests() {
 
             verify(mockEmailAddressService).get(any())
             verify(mockDraftEmailMessageService).get(any())
-            verify(mockSealingService).unsealString(any(), any())
+            verify(mockServiceKeyManager).getSymmetricKeyData(mockSymmetricKeyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(any(), any())
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
             verify(mockEmailCryptoService).decrypt(
                 check {
@@ -266,7 +268,8 @@ class GetDraftEmailMessageUseCaseTest : BaseTests() {
 
             verify(mockEmailAddressService).get(any())
             verify(mockDraftEmailMessageService).get(any())
-            verify(mockSealingService).unsealString(any(), any())
+            verify(mockServiceKeyManager).getSymmetricKeyData(mockSymmetricKeyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(any(), any())
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
             verify(mockEmailCryptoService).decrypt(any())
         }
@@ -294,7 +297,8 @@ class GetDraftEmailMessageUseCaseTest : BaseTests() {
                     it.s3Key shouldBe s3KeyWithEmailAlias
                 },
             )
-            verify(mockSealingService).unsealString(any(), any())
+            verify(mockServiceKeyManager).getSymmetricKeyData(mockSymmetricKeyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(any(), any())
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(any())
         }
 
@@ -304,7 +308,7 @@ class GetDraftEmailMessageUseCaseTest : BaseTests() {
             val useCase =
                 GetDraftEmailMessageUseCase(
                     draftEmailMessageService = mockDraftEmailMessageService,
-                    sealingService = mockSealingService,
+                    serviceKeyManager = mockServiceKeyManager,
                     emailMessageDataProcessor = mockEmailMessageDataProcessor,
                     emailCryptoService = mockEmailCryptoService,
                     logger = mockLogger,
@@ -326,7 +330,8 @@ class GetDraftEmailMessageUseCaseTest : BaseTests() {
                     it.s3Key shouldBe mockS3Key
                 },
             )
-            verify(mockSealingService).unsealString(any(), any())
+            verify(mockServiceKeyManager).getSymmetricKeyData(mockSymmetricKeyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(any(), any())
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(any())
         }
 
@@ -388,7 +393,8 @@ class GetDraftEmailMessageUseCaseTest : BaseTests() {
 
             verify(mockEmailAddressService).get(any())
             verify(mockDraftEmailMessageService).get(any())
-            verify(mockSealingService).unsealString(any(), any())
+            verify(mockServiceKeyManager).getSymmetricKeyData(mockSymmetricKeyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(any(), any())
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
         }
 
@@ -416,8 +422,8 @@ class GetDraftEmailMessageUseCaseTest : BaseTests() {
     @Test
     fun `execute() should throw when unsealing fails`() =
         runTest {
-            mockSealingService.stub {
-                on { unsealString(any(), any()) } doThrow
+            mockServiceKeyManager.stub {
+                on { decryptWithSymmetricKeyId(any(), any()) } doThrow
                     DeviceKeyManager.DeviceKeyManagerException.KeyOperationFailedException("Unsealing failed")
             }
 
@@ -436,7 +442,33 @@ class GetDraftEmailMessageUseCaseTest : BaseTests() {
 
             verify(mockEmailAddressService).get(any())
             verify(mockDraftEmailMessageService).get(any())
-            verify(mockSealingService).unsealString(any(), any())
+            verify(mockServiceKeyManager).getSymmetricKeyData(mockSymmetricKeyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(any(), any())
+        }
+
+    @Test
+    fun `execute() should throw KeyNotFoundException when device key for a legacy draft is not on this device`() =
+        runTest {
+            mockServiceKeyManager.stub {
+                on { getSymmetricKeyData(any()) } doReturn null
+            }
+
+            val input =
+                GetDraftEmailMessageUseCaseInput(
+                    draftId = mockDraftId,
+                    emailAddressId = senderEmailAddressId,
+                )
+
+            val exception =
+                shouldThrow<KeyNotFoundException> {
+                    useCase.execute(input)
+                }
+
+            exception.message shouldBe "Could not find symmetric key $mockSymmetricKeyId"
+
+            verify(mockEmailAddressService).get(any())
+            verify(mockDraftEmailMessageService).get(any())
+            verify(mockServiceKeyManager).getSymmetricKeyData(mockSymmetricKeyId)
         }
 
     @Test
@@ -458,7 +490,8 @@ class GetDraftEmailMessageUseCaseTest : BaseTests() {
 
             verify(mockEmailAddressService).get(any())
             verify(mockDraftEmailMessageService).get(any())
-            verify(mockSealingService).unsealString(any(), any())
+            verify(mockServiceKeyManager).getSymmetricKeyData(mockSymmetricKeyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(any(), any())
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
         }
 
@@ -509,7 +542,8 @@ class GetDraftEmailMessageUseCaseTest : BaseTests() {
 
             verify(mockEmailAddressService).get(any())
             verify(mockDraftEmailMessageService).get(any())
-            verify(mockSealingService).unsealString(any(), any())
+            verify(mockServiceKeyManager).getSymmetricKeyData(mockSymmetricKeyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(any(), any())
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
             verify(mockEmailCryptoService).decrypt(any())
         }

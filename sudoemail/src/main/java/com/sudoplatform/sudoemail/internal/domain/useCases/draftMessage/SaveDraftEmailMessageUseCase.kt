@@ -6,10 +6,11 @@
 
 package com.sudoplatform.sudoemail.internal.domain.useCases.draftMessage
 
+import com.amazonaws.util.Base64
 import com.sudoplatform.sudoemail.SudoEmailClient
 import com.sudoplatform.sudoemail.internal.data.common.StringConstants
 import com.sudoplatform.sudoemail.internal.data.common.transformers.ErrorTransformer
-import com.sudoplatform.sudoemail.internal.data.draftMessage.transformers.DraftEmailMessageTransformer
+import com.sudoplatform.sudoemail.internal.data.draftMessage.mechanisms.DraftSealingMechanism
 import com.sudoplatform.sudoemail.internal.domain.entities.configuration.ConfigurationDataService
 import com.sudoplatform.sudoemail.internal.domain.entities.draftMessage.DraftEmailMessageService
 import com.sudoplatform.sudoemail.internal.domain.entities.draftMessage.SaveDraftEmailMessageRequest
@@ -19,22 +20,26 @@ import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.Encrypti
 import com.sudoplatform.sudoemail.internal.domain.useCases.emailAddress.LookupEmailAddressesPublicInfoUseCase
 import com.sudoplatform.sudoemail.internal.domain.useCases.emailAddress.LookupEmailAddressesPublicInfoUseCaseInput
 import com.sudoplatform.sudoemail.internal.util.EmailMessageDataProcessor
-import com.sudoplatform.sudoemail.secure.SealingService
+import com.sudoplatform.sudoemail.keys.ServiceKeyManager
 import com.sudoplatform.sudoemail.types.SymmetricKeyEncryptionAlgorithm
 import com.sudoplatform.sudoemail.util.EmailAddressParser
+import com.sudoplatform.sudokeymanager.KeyNotFoundException
 import com.sudoplatform.sudologging.Logger
 
 /**
  * Input for the save draft email message use case.
  *
  * @property rfc822Data [ByteArray] The RFC822 formatted email message data.
- * @property symmetricKeyId [String] The ID of the symmetric key used for encryption.
  * @property s3Key [String] The S3 key where the draft will be stored.
+ * @property existingMetadataObject [Map]? The S3 object metadata of the draft being replaced, if
+ *  any (i.e. this is an update of an existing draft). When this identifies a draft already
+ *  sealed with a per-draft key, that key is reused so a pending scheduled send keyed on it isn't
+ *  invalidated. Otherwise a new per-draft key is generated.
  */
 internal data class SaveDraftEmailMessageUseCaseInput(
     val rfc822Data: ByteArray,
-    val symmetricKeyId: String,
     val s3Key: String,
+    val existingMetadataObject: Map<String, String>? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -43,14 +48,50 @@ internal data class SaveDraftEmailMessageUseCaseInput(
         other as SaveDraftEmailMessageUseCaseInput
 
         if (!rfc822Data.contentEquals(other.rfc822Data)) return false
-        if (symmetricKeyId != other.symmetricKeyId) return false
+        if (existingMetadataObject != other.existingMetadataObject) return false
         return s3Key == other.s3Key
     }
 
     override fun hashCode(): Int {
         var result = rfc822Data.contentHashCode()
         result = 31 * result + s3Key.hashCode()
-        result = 31 * result + symmetricKeyId.hashCode()
+        result = 31 * result + (existingMetadataObject?.hashCode() ?: 0)
+        return result
+    }
+}
+
+/**
+ * The result of saving a draft email message, returned from [SaveDraftEmailMessageUseCase.execute].
+ *
+ * Callers that only need the S3 key (e.g. [CreateDraftEmailMessageUseCase], [UpdateDraftEmailMessageUseCase])
+ * can ignore the other fields. Callers that need the raw per-draft key (e.g. [ScheduleSendDraftMessageUseCase],
+ * to upgrade a legacy draft while scheduling it for send) can pull it off this result instead of
+ * re-deriving it.
+ *
+ * @property s3Key [String] The S3 key where the draft was stored.
+ * @property perDraftKey [ByteArray] The raw per-draft symmetric key the draft body was sealed with.
+ * @property metadataObject [Map] The S3 object metadata recorded alongside the draft.
+ */
+internal data class SaveDraftEmailMessageUseCaseResult(
+    val s3Key: String,
+    val perDraftKey: ByteArray,
+    val metadataObject: Map<String, String>,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (javaClass != other?.javaClass) return false
+
+        other as SaveDraftEmailMessageUseCaseResult
+
+        if (!perDraftKey.contentEquals(other.perDraftKey)) return false
+        if (metadataObject != other.metadataObject) return false
+        return s3Key == other.s3Key
+    }
+
+    override fun hashCode(): Int {
+        var result = perDraftKey.contentHashCode()
+        result = 31 * result + s3Key.hashCode()
+        result = 31 * result + metadataObject.hashCode()
         return result
     }
 }
@@ -65,7 +106,7 @@ internal data class SaveDraftEmailMessageUseCaseInput(
  * @property emailAddressService [EmailAddressService] Service for email address operations.
  * @property emailMessageDataProcessor [EmailMessageDataProcessor] Processor for email message data.
  * @property configurationDataService [ConfigurationDataService] Service for configuration data.
- * @property sealingService [SealingService] Service for data sealing operations.
+ * @property serviceKeyManager [ServiceKeyManager] Manager for encryption keys and raw symmetric key operations.
  * @property logger [Logger] Logger for logging operations.
  * @property lookupEmailAddressesPublicInfoUseCase [LookupEmailAddressesPublicInfoUseCase] Use case for looking up public info of email addresses.
  */
@@ -74,7 +115,7 @@ internal class SaveDraftEmailMessageUseCase(
     private val emailAddressService: EmailAddressService,
     private val emailMessageDataProcessor: EmailMessageDataProcessor,
     private val configurationDataService: ConfigurationDataService,
-    private val sealingService: SealingService,
+    private val serviceKeyManager: ServiceKeyManager,
     private val logger: Logger,
     private val lookupEmailAddressesPublicInfoUseCase: LookupEmailAddressesPublicInfoUseCase =
         LookupEmailAddressesPublicInfoUseCase(
@@ -83,15 +124,17 @@ internal class SaveDraftEmailMessageUseCase(
         ),
 ) {
     /**
-     * Executes the use case to save a draft email message.
+     * Executes the use case to save a draft email message: seals [input]'s RFC822 data with a
+     * per-draft key and uploads it as the draft's S3 object. See [getOrCreatePerDraftKey] for how
+     * the key is chosen.
      *
      * @param input [SaveDraftEmailMessageUseCaseInput] The input data for saving the draft.
-     * @return [String] The S3 key where the draft email message is stored.
+     * @return [SaveDraftEmailMessageUseCaseResult] The S3 key, per-draft key, and metadata used.
      * @throws SudoEmailClient.EmailMessageException if an error occurs during the operation.
      */
-    suspend fun execute(input: SaveDraftEmailMessageUseCaseInput): String {
+    suspend fun execute(input: SaveDraftEmailMessageUseCaseInput): SaveDraftEmailMessageUseCaseResult {
         logger.debug("SaveDraftEmailMessageUseCase: executing with input: $input")
-        val (rfc822Data, symmetricKeyId, s3Key) = input
+        val (rfc822Data, s3Key, existingMetadataObject) = input
         var cleanRfc822Data = rfc822Data
 
         try {
@@ -153,18 +196,17 @@ internal class SaveDraftEmailMessageUseCase(
                     )
             }
 
+            val (perDraftKey, deviceKeyId, wrappedKey) = getOrCreatePerDraftKey(existingMetadataObject)
+
             val metadataObject =
                 mapOf(
-                    StringConstants.DRAFT_METADATA_KEY_ID_NAME to symmetricKeyId,
+                    StringConstants.DRAFT_METADATA_KEY_ID_NAME to deviceKeyId,
                     StringConstants.DRAFT_METADATA_ALGORITHM_NAME to SymmetricKeyEncryptionAlgorithm.AES_CBC_PKCS7PADDING.toString(),
+                    StringConstants.DRAFT_METADATA_WRAPPED_KEY_NAME to wrappedKey,
                 )
 
-            val uploadData =
-                DraftEmailMessageTransformer.toEncryptedAndEncodedRfc822Data(
-                    sealingService,
-                    cleanRfc822Data,
-                    symmetricKeyId,
-                )
+            val sealedRfc822Data = serviceKeyManager.encryptWithSymmetricKey(perDraftKey, cleanRfc822Data)
+            val uploadData = Base64.encode(sealedRfc822Data)
 
             draftEmailMessageService.save(
                 SaveDraftEmailMessageRequest(
@@ -174,10 +216,43 @@ internal class SaveDraftEmailMessageUseCase(
                 ),
             )
 
-            return s3Key
+            return SaveDraftEmailMessageUseCaseResult(
+                s3Key = s3Key,
+                perDraftKey = perDraftKey,
+                metadataObject = metadataObject,
+            )
         } catch (e: Throwable) {
             logger.error(e.message)
             throw ErrorTransformer.interpretEmailMessageException(e)
         }
+    }
+
+    /**
+     * The per-draft key to seal a draft's body with, the device key id it is wrapped under, and
+     * the Base64-encoded wrapped key, for recording in S3 object metadata.
+     *
+     * If [existingMetadataObject] identifies a draft already sealed with a per-draft key, that
+     * key is unwrapped and reused, so a pending scheduled send keyed on it is not invalidated.
+     * Otherwise a new per-draft key is generated and wrapped under the current device symmetric
+     * key.
+     */
+    private fun getOrCreatePerDraftKey(existingMetadataObject: Map<String, String>?): Triple<ByteArray, String, String> {
+        val existingKeyId = existingMetadataObject?.get(StringConstants.DRAFT_METADATA_KEY_ID_NAME)
+        val existingWrappedKey = existingMetadataObject?.get(StringConstants.DRAFT_METADATA_WRAPPED_KEY_NAME)
+        if (existingKeyId != null && existingWrappedKey != null) {
+            val perDraftKey = DraftSealingMechanism.unwrapPerDraftKey(serviceKeyManager, existingKeyId, existingWrappedKey)
+            return Triple(perDraftKey, existingKeyId, existingWrappedKey)
+        }
+
+        val perDraftKey = serviceKeyManager.createRandomData(PER_DRAFT_KEY_SIZE_BYTES)
+        val deviceKeyId =
+            serviceKeyManager.getCurrentSymmetricKeyId()
+                ?: throw KeyNotFoundException(StringConstants.SYMMETRIC_KEY_NOT_FOUND_ERROR_MSG)
+        val wrappedKey = DraftSealingMechanism.wrapPerDraftKey(serviceKeyManager, deviceKeyId, perDraftKey)
+        return Triple(perDraftKey, deviceKeyId, wrappedKey)
+    }
+
+    companion object {
+        private const val PER_DRAFT_KEY_SIZE_BYTES = 32
     }
 }

@@ -15,7 +15,6 @@ import com.sudoplatform.sudoemail.internal.domain.entities.emailAddress.GetEmail
 import com.sudoplatform.sudoemail.internal.util.EmailMessageDataProcessor
 import com.sudoplatform.sudoemail.keys.ServiceKeyManager
 import com.sudoplatform.sudoemail.s3.DefaultS3Client
-import com.sudoplatform.sudoemail.secure.SealingService
 import com.sudoplatform.sudokeymanager.KeyNotFoundException
 import com.sudoplatform.sudologging.Logger
 import java.util.UUID
@@ -60,7 +59,6 @@ internal data class CreateDraftEmailMessageUseCaseInput(
  * @property configurationDataService [ConfigurationDataService] Service for configuration data.
  * @property emailMessageDataProcessor [EmailMessageDataProcessor] Processor for email message data.
  * @property serviceKeyManager [ServiceKeyManager] Manager for encryption keys.
- * @property sealingService [SealingService] Service for sealing/encrypting data.
  * @property logger [Logger] Logger for debugging.
  * @property saveDraftEmailMessageUseCase [SaveDraftEmailMessageUseCase] Use case for saving draft email messages.
  */
@@ -70,7 +68,6 @@ internal class CreateDraftEmailMessageUseCase(
     private val configurationDataService: ConfigurationDataService,
     private val emailMessageDataProcessor: EmailMessageDataProcessor,
     private val serviceKeyManager: ServiceKeyManager,
-    private val sealingService: SealingService,
     private val logger: Logger,
     private val saveDraftEmailMessageUseCase: SaveDraftEmailMessageUseCase =
         SaveDraftEmailMessageUseCase(
@@ -78,7 +75,7 @@ internal class CreateDraftEmailMessageUseCase(
             emailAddressService = emailAddressService,
             emailMessageDataProcessor = emailMessageDataProcessor,
             configurationDataService = configurationDataService,
-            sealingService = sealingService,
+            serviceKeyManager = serviceKeyManager,
             logger = logger,
         ),
 ) {
@@ -97,9 +94,6 @@ internal class CreateDraftEmailMessageUseCase(
                 StringConstants.EMAIL_ADDRESS_NOT_FOUND_MSG,
             )
         }
-        val symmetricKeyId =
-            this.serviceKeyManager.getCurrentSymmetricKeyId()
-                ?: throw KeyNotFoundException(StringConstants.SYMMETRIC_KEY_NOT_FOUND_ERROR_MSG)
 
         val draftId = UUID.randomUUID().toString()
 
@@ -113,7 +107,6 @@ internal class CreateDraftEmailMessageUseCase(
         saveDraftEmailMessageUseCase.execute(
             SaveDraftEmailMessageUseCaseInput(
                 rfc822Data = input.rfc822Data,
-                symmetricKeyId = symmetricKeyId,
                 s3Key = s3Key,
             ),
         )

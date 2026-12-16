@@ -18,9 +18,10 @@ import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.EmailAtt
 import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.SimplifiedEmailMessageEntity
 import com.sudoplatform.sudoemail.internal.domain.useCases.emailAddress.LookupEmailAddressesPublicInfoUseCase
 import com.sudoplatform.sudoemail.internal.util.EmailMessageDataProcessor
+import com.sudoplatform.sudoemail.keys.ServiceKeyManager
 import com.sudoplatform.sudoemail.secure.EmailCryptoService
-import com.sudoplatform.sudoemail.secure.SealingService
 import com.sudoplatform.sudoemail.secure.types.SecurePackage
+import com.sudoplatform.sudokeymanager.KeyNotFoundException
 import io.kotlintest.shouldBe
 import io.kotlintest.shouldThrow
 import kotlinx.coroutines.test.runTest
@@ -178,11 +179,17 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
         }
     }
 
-    private val mockSealingService by before {
-        mock<SealingService>().stub {
-            on {
-                sealString(any(), any())
-            } doReturn mockSealedData
+    private val mockPerDraftKey = ByteArray(32) { it.toByte() }
+    private val mockWrappedPerDraftKeyBytes = "wrapped-per-draft-key".toByteArray()
+
+    private val mockServiceKeyManager by before {
+        mock<ServiceKeyManager>().stub {
+            on { createRandomData(any<Int>()) } doReturn mockPerDraftKey
+            on { getCurrentSymmetricKeyId() } doReturn mockSymmetricKeyId
+            on { getSymmetricKeyData(any()) } doReturn ByteArray(32)
+            on { encryptWithSymmetricKeyId(any(), any(), anyOrNull()) } doReturn mockWrappedPerDraftKeyBytes
+            on { encryptWithSymmetricKey(any(), any(), anyOrNull()) } doReturn mockSealedData
+            on { decryptWithSymmetricKeyId(any(), any()) } doReturn mockPerDraftKey
         }
     }
 
@@ -192,7 +199,7 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             emailAddressService = mockEmailAddressService,
             emailMessageDataProcessor = mockEmailMessageDataProcessor,
             configurationDataService = mockConfigurationDataService,
-            sealingService = mockSealingService,
+            serviceKeyManager = mockServiceKeyManager,
             logger = mockLogger,
             lookupEmailAddressesPublicInfoUseCase = mockLookupEmailAddressesPublicInfoUseCase,
         )
@@ -208,7 +215,7 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             mockConfigurationDataService,
             mockEmailMessageDataProcessor,
             mockEmailCryptoService,
-            mockSealingService,
+            mockServiceKeyManager,
         )
     }
 
@@ -218,23 +225,27 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             val input =
                 SaveDraftEmailMessageUseCaseInput(
                     rfc822Data = rfc822Data,
-                    symmetricKeyId = mockSymmetricKeyId,
                     s3Key = "s3Key",
                 )
 
             val result = useCase.execute(input)
 
-            result shouldBe "s3Key"
+            result.s3Key shouldBe "s3Key"
 
             verify(mockConfigurationDataService).getConfigurationData()
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
             verify(mockConfigurationDataService).getConfiguredEmailDomains()
-            verify(mockSealingService).sealString(any(), any())
+            verify(mockServiceKeyManager).getCurrentSymmetricKeyId()
+            verify(mockServiceKeyManager).createRandomData(any<Int>())
+            verify(mockServiceKeyManager).encryptWithSymmetricKeyId(any(), any(), anyOrNull())
+            verify(mockServiceKeyManager).encryptWithSymmetricKey(any(), any(), anyOrNull())
             verify(mockDraftEmailMessageService).save(
                 check {
                     it.uploadData shouldBe Base64.encodeBase64(mockSealedData)
                     it.s3Key shouldBe "s3Key"
                     it.metadataObject[StringConstants.DRAFT_METADATA_KEY_ID_NAME] shouldBe mockSymmetricKeyId
+                    it.metadataObject[StringConstants.DRAFT_METADATA_WRAPPED_KEY_NAME] shouldBe
+                        String(Base64.encodeBase64(mockWrappedPerDraftKeyBytes))
                 },
             )
         }
@@ -256,25 +267,29 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             val input =
                 SaveDraftEmailMessageUseCaseInput(
                     rfc822Data = rfc822Data,
-                    symmetricKeyId = mockSymmetricKeyId,
                     s3Key = "s3Key",
                 )
 
             val result = useCase.execute(input)
 
-            result shouldBe "s3Key"
+            result.s3Key shouldBe "s3Key"
 
             verify(mockConfigurationDataService).getConfigurationData()
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
             verify(mockConfigurationDataService).getConfiguredEmailDomains()
             verify(mockLookupEmailAddressesPublicInfoUseCase).execute(any())
             verify(mockEmailMessageDataProcessor).processMessageData(any(), any(), any())
-            verify(mockSealingService).sealString(any(), any())
+            verify(mockServiceKeyManager).getCurrentSymmetricKeyId()
+            verify(mockServiceKeyManager).createRandomData(any<Int>())
+            verify(mockServiceKeyManager).encryptWithSymmetricKeyId(any(), any(), anyOrNull())
+            verify(mockServiceKeyManager).encryptWithSymmetricKey(any(), any(), anyOrNull())
             verify(mockDraftEmailMessageService).save(
                 check {
                     it.uploadData shouldBe Base64.encodeBase64(mockSealedData)
                     it.s3Key shouldBe "s3Key"
                     it.metadataObject[StringConstants.DRAFT_METADATA_KEY_ID_NAME] shouldBe mockSymmetricKeyId
+                    it.metadataObject[StringConstants.DRAFT_METADATA_WRAPPED_KEY_NAME] shouldBe
+                        String(Base64.encodeBase64(mockWrappedPerDraftKeyBytes))
                 },
             )
         }
@@ -296,25 +311,29 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             val input =
                 SaveDraftEmailMessageUseCaseInput(
                     rfc822Data = rfc822Data,
-                    symmetricKeyId = mockSymmetricKeyId,
                     s3Key = "s3Key",
                 )
 
             val result = useCase.execute(input)
 
-            result shouldBe "s3Key"
+            result.s3Key shouldBe "s3Key"
 
             verify(mockConfigurationDataService).getConfigurationData()
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
             verify(mockConfigurationDataService).getConfiguredEmailDomains()
             verify(mockLookupEmailAddressesPublicInfoUseCase).execute(any())
             verify(mockEmailMessageDataProcessor).processMessageData(any(), any(), any())
-            verify(mockSealingService).sealString(any(), any())
+            verify(mockServiceKeyManager).getCurrentSymmetricKeyId()
+            verify(mockServiceKeyManager).createRandomData(any<Int>())
+            verify(mockServiceKeyManager).encryptWithSymmetricKeyId(any(), any(), anyOrNull())
+            verify(mockServiceKeyManager).encryptWithSymmetricKey(any(), any(), anyOrNull())
             verify(mockDraftEmailMessageService).save(
                 check {
                     it.uploadData shouldBe Base64.encodeBase64(mockSealedData)
                     it.s3Key shouldBe "s3Key"
                     it.metadataObject[StringConstants.DRAFT_METADATA_KEY_ID_NAME] shouldBe mockSymmetricKeyId
+                    it.metadataObject[StringConstants.DRAFT_METADATA_WRAPPED_KEY_NAME] shouldBe
+                        String(Base64.encodeBase64(mockWrappedPerDraftKeyBytes))
                 },
             )
         }
@@ -354,7 +373,6 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             val input =
                 SaveDraftEmailMessageUseCaseInput(
                     rfc822Data = rfc822Data,
-                    symmetricKeyId = mockSymmetricKeyId,
                     s3Key = "s3Key",
                 )
 
@@ -394,18 +412,20 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             val input =
                 SaveDraftEmailMessageUseCaseInput(
                     rfc822Data = rfc822Data,
-                    symmetricKeyId = mockSymmetricKeyId,
                     s3Key = "s3Key",
                 )
 
             val result = useCase.execute(input)
 
-            result shouldBe "s3Key"
+            result.s3Key shouldBe "s3Key"
 
             verify(mockConfigurationDataService).getConfigurationData()
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
             verify(mockConfigurationDataService).getConfiguredEmailDomains()
-            verify(mockSealingService).sealString(any(), any())
+            verify(mockServiceKeyManager).getCurrentSymmetricKeyId()
+            verify(mockServiceKeyManager).createRandomData(any<Int>())
+            verify(mockServiceKeyManager).encryptWithSymmetricKeyId(any(), any(), anyOrNull())
+            verify(mockServiceKeyManager).encryptWithSymmetricKey(any(), any(), anyOrNull())
             verify(mockDraftEmailMessageService).save(any())
         }
 
@@ -454,20 +474,22 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             val input =
                 SaveDraftEmailMessageUseCaseInput(
                     rfc822Data = rfc822Data,
-                    symmetricKeyId = mockSymmetricKeyId,
                     s3Key = "s3Key",
                 )
 
             val result = useCase.execute(input)
 
-            result shouldBe "s3Key"
+            result.s3Key shouldBe "s3Key"
 
             verify(mockConfigurationDataService).getConfigurationData()
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
             verify(mockConfigurationDataService).getConfiguredEmailDomains()
             verify(mockLookupEmailAddressesPublicInfoUseCase).execute(any())
             verify(mockEmailMessageDataProcessor).processMessageData(any(), any(), any())
-            verify(mockSealingService).sealString(any(), any())
+            verify(mockServiceKeyManager).getCurrentSymmetricKeyId()
+            verify(mockServiceKeyManager).createRandomData(any<Int>())
+            verify(mockServiceKeyManager).encryptWithSymmetricKeyId(any(), any(), anyOrNull())
+            verify(mockServiceKeyManager).encryptWithSymmetricKey(any(), any(), anyOrNull())
             verify(mockDraftEmailMessageService).save(any())
         }
 
@@ -516,20 +538,22 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             val input =
                 SaveDraftEmailMessageUseCaseInput(
                     rfc822Data = rfc822Data,
-                    symmetricKeyId = mockSymmetricKeyId,
                     s3Key = "s3Key",
                 )
 
             val result = useCase.execute(input)
 
-            result shouldBe "s3Key"
+            result.s3Key shouldBe "s3Key"
 
             verify(mockConfigurationDataService).getConfigurationData()
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
             verify(mockConfigurationDataService).getConfiguredEmailDomains()
             verify(mockLookupEmailAddressesPublicInfoUseCase).execute(any())
             verify(mockEmailMessageDataProcessor).processMessageData(any(), any(), any())
-            verify(mockSealingService).sealString(any(), any())
+            verify(mockServiceKeyManager).getCurrentSymmetricKeyId()
+            verify(mockServiceKeyManager).createRandomData(any<Int>())
+            verify(mockServiceKeyManager).encryptWithSymmetricKeyId(any(), any(), anyOrNull())
+            verify(mockServiceKeyManager).encryptWithSymmetricKey(any(), any(), anyOrNull())
             verify(mockDraftEmailMessageService).save(any())
         }
 
@@ -556,18 +580,20 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             val input =
                 SaveDraftEmailMessageUseCaseInput(
                     rfc822Data = rfc822Data,
-                    symmetricKeyId = mockSymmetricKeyId,
                     s3Key = "s3Key",
                 )
 
             val result = useCase.execute(input)
 
-            result shouldBe "s3Key"
+            result.s3Key shouldBe "s3Key"
 
             verify(mockConfigurationDataService).getConfigurationData()
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
             verify(mockConfigurationDataService).getConfiguredEmailDomains()
-            verify(mockSealingService).sealString(any(), any())
+            verify(mockServiceKeyManager).getCurrentSymmetricKeyId()
+            verify(mockServiceKeyManager).createRandomData(any<Int>())
+            verify(mockServiceKeyManager).encryptWithSymmetricKeyId(any(), any(), anyOrNull())
+            verify(mockServiceKeyManager).encryptWithSymmetricKey(any(), any(), anyOrNull())
             verify(mockDraftEmailMessageService).save(any())
         }
 
@@ -581,7 +607,6 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             val input =
                 SaveDraftEmailMessageUseCaseInput(
                     rfc822Data = rfc822Data,
-                    symmetricKeyId = mockSymmetricKeyId,
                     s3Key = "s3Key",
                 )
 
@@ -592,21 +617,23 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             verify(mockConfigurationDataService).getConfigurationData()
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
             verify(mockConfigurationDataService).getConfiguredEmailDomains()
-            verify(mockSealingService).sealString(any(), any())
+            verify(mockServiceKeyManager).getCurrentSymmetricKeyId()
+            verify(mockServiceKeyManager).createRandomData(any<Int>())
+            verify(mockServiceKeyManager).encryptWithSymmetricKeyId(any(), any(), anyOrNull())
+            verify(mockServiceKeyManager).encryptWithSymmetricKey(any(), any(), anyOrNull())
             verify(mockDraftEmailMessageService).save(any())
         }
 
     @Test
     fun `execute() should throw when sealing fails`() =
         runTest {
-            mockSealingService.stub {
-                on { sealString(any(), any()) } doThrow RuntimeException("Sealing failed")
+            mockServiceKeyManager.stub {
+                on { encryptWithSymmetricKey(any(), any(), anyOrNull()) } doThrow RuntimeException("Sealing failed")
             }
 
             val input =
                 SaveDraftEmailMessageUseCaseInput(
                     rfc822Data = rfc822Data,
-                    symmetricKeyId = mockSymmetricKeyId,
                     s3Key = "s3Key",
                 )
 
@@ -617,7 +644,10 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             verify(mockConfigurationDataService).getConfigurationData()
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
             verify(mockConfigurationDataService).getConfiguredEmailDomains()
-            verify(mockSealingService).sealString(any(), any())
+            verify(mockServiceKeyManager).getCurrentSymmetricKeyId()
+            verify(mockServiceKeyManager).createRandomData(any<Int>())
+            verify(mockServiceKeyManager).encryptWithSymmetricKeyId(any(), any(), anyOrNull())
+            verify(mockServiceKeyManager).encryptWithSymmetricKey(any(), any(), anyOrNull())
         }
 
     @Test
@@ -630,7 +660,6 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             val input =
                 SaveDraftEmailMessageUseCaseInput(
                     rfc822Data = rfc822Data,
-                    symmetricKeyId = mockSymmetricKeyId,
                     s3Key = "s3Key",
                 )
 
@@ -652,7 +681,6 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             val input =
                 SaveDraftEmailMessageUseCaseInput(
                     rfc822Data = rfc822Data,
-                    symmetricKeyId = mockSymmetricKeyId,
                     s3Key = "s3Key",
                 )
 
@@ -681,7 +709,6 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             val input =
                 SaveDraftEmailMessageUseCaseInput(
                     rfc822Data = rfc822Data,
-                    symmetricKeyId = mockSymmetricKeyId,
                     s3Key = "s3Key",
                 )
 
@@ -712,7 +739,6 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             val input =
                 SaveDraftEmailMessageUseCaseInput(
                     rfc822Data = rfc822Data,
-                    symmetricKeyId = mockSymmetricKeyId,
                     s3Key = "s3Key",
                 )
 
@@ -750,18 +776,113 @@ class SaveDraftEmailMessageUseCaseTest : BaseTests() {
             val input =
                 SaveDraftEmailMessageUseCaseInput(
                     rfc822Data = rfc822Data,
-                    symmetricKeyId = mockSymmetricKeyId,
                     s3Key = "s3Key",
                 )
 
             val result = useCase.execute(input)
 
-            result shouldBe "s3Key"
+            result.s3Key shouldBe "s3Key"
 
             verify(mockConfigurationDataService).getConfigurationData()
             verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
             verify(mockConfigurationDataService).getConfiguredEmailDomains()
-            verify(mockSealingService).sealString(any(), any())
+            verify(mockServiceKeyManager).getCurrentSymmetricKeyId()
+            verify(mockServiceKeyManager).createRandomData(any<Int>())
+            verify(mockServiceKeyManager).encryptWithSymmetricKeyId(any(), any(), anyOrNull())
+            verify(mockServiceKeyManager).encryptWithSymmetricKey(any(), any(), anyOrNull())
             verify(mockDraftEmailMessageService).save(any())
+        }
+
+    @Test
+    fun `execute() should throw KeyNotFoundException when device symmetric key not found`() =
+        runTest {
+            mockServiceKeyManager.stub {
+                on { getCurrentSymmetricKeyId() } doReturn null
+            }
+
+            val input =
+                SaveDraftEmailMessageUseCaseInput(
+                    rfc822Data = rfc822Data,
+                    s3Key = "s3Key",
+                )
+
+            val exception =
+                shouldThrow<KeyNotFoundException> {
+                    useCase.execute(input)
+                }
+
+            exception.message shouldBe StringConstants.SYMMETRIC_KEY_NOT_FOUND_ERROR_MSG
+
+            verify(mockConfigurationDataService).getConfigurationData()
+            verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
+            verify(mockConfigurationDataService).getConfiguredEmailDomains()
+            verify(mockServiceKeyManager).getCurrentSymmetricKeyId()
+            verify(mockServiceKeyManager).createRandomData(any<Int>())
+        }
+
+    @Test
+    fun `execute() should reuse the existing per-draft key when updating a draft already sealed with one`() =
+        runTest {
+            val existingMetadataObject =
+                mapOf(
+                    StringConstants.DRAFT_METADATA_KEY_ID_NAME to mockSymmetricKeyId,
+                    StringConstants.DRAFT_METADATA_WRAPPED_KEY_NAME to
+                        String(Base64.encodeBase64(mockWrappedPerDraftKeyBytes)),
+                )
+
+            val input =
+                SaveDraftEmailMessageUseCaseInput(
+                    rfc822Data = rfc822Data,
+                    s3Key = "s3Key",
+                    existingMetadataObject = existingMetadataObject,
+                )
+
+            val result = useCase.execute(input)
+
+            result.s3Key shouldBe "s3Key"
+
+            verify(mockConfigurationDataService).getConfigurationData()
+            verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
+            verify(mockConfigurationDataService).getConfiguredEmailDomains()
+            verify(mockServiceKeyManager).getSymmetricKeyData(mockSymmetricKeyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(mockSymmetricKeyId, mockWrappedPerDraftKeyBytes)
+            verify(mockServiceKeyManager).encryptWithSymmetricKey(any(), any(), anyOrNull())
+            verify(mockDraftEmailMessageService).save(
+                check {
+                    it.metadataObject[StringConstants.DRAFT_METADATA_KEY_ID_NAME] shouldBe mockSymmetricKeyId
+                    it.metadataObject[StringConstants.DRAFT_METADATA_WRAPPED_KEY_NAME] shouldBe
+                        String(Base64.encodeBase64(mockWrappedPerDraftKeyBytes))
+                },
+            )
+        }
+
+    @Test
+    fun `execute() should throw KeyNotFoundException when existing per-draft key's device key not found`() =
+        runTest {
+            mockServiceKeyManager.stub {
+                on { getSymmetricKeyData(any()) } doReturn null
+            }
+            val existingMetadataObject =
+                mapOf(
+                    StringConstants.DRAFT_METADATA_KEY_ID_NAME to mockSymmetricKeyId,
+                    StringConstants.DRAFT_METADATA_WRAPPED_KEY_NAME to
+                        String(Base64.encodeBase64(mockWrappedPerDraftKeyBytes)),
+                )
+
+            val input =
+                SaveDraftEmailMessageUseCaseInput(
+                    rfc822Data = rfc822Data,
+                    s3Key = "s3Key",
+                    existingMetadataObject = existingMetadataObject,
+                )
+
+            shouldThrow<KeyNotFoundException> {
+                useCase.execute(input)
+            }
+
+            verify(mockConfigurationDataService).getConfigurationData()
+            verify(mockEmailMessageDataProcessor).parseInternetMessageData(rfc822Data)
+            verify(mockConfigurationDataService).getConfiguredEmailDomains()
+            verify(mockServiceKeyManager).getSymmetricKeyData(mockSymmetricKeyId)
         }
 }

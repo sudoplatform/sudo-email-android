@@ -6,23 +6,31 @@
 
 package com.sudoplatform.sudoemail.internal.domain.useCases.draftMessage
 
+import aws.smithy.kotlin.runtime.text.encoding.encodeBase64String
 import com.amazonaws.auth.CognitoCredentialsProvider
 import com.sudoplatform.sudoemail.BaseTests
 import com.sudoplatform.sudoemail.SudoEmailClient
+import com.sudoplatform.sudoemail.data.DataFactory
 import com.sudoplatform.sudoemail.data.EntityDataFactory
 import com.sudoplatform.sudoemail.internal.data.common.StringConstants
+import com.sudoplatform.sudoemail.internal.domain.entities.configuration.ConfigurationDataService
 import com.sudoplatform.sudoemail.internal.domain.entities.draftMessage.DraftEmailMessageService
 import com.sudoplatform.sudoemail.internal.domain.entities.draftMessage.DraftMessageObjectMetadata
+import com.sudoplatform.sudoemail.internal.domain.entities.draftMessage.GetDraftEmailMessageResponse
 import com.sudoplatform.sudoemail.internal.domain.entities.draftMessage.ScheduledDraftMessageEntity
 import com.sudoplatform.sudoemail.internal.domain.entities.draftMessage.ScheduledDraftMessageStateEntity
 import com.sudoplatform.sudoemail.internal.domain.entities.emailAddress.EmailAddressService
+import com.sudoplatform.sudoemail.internal.domain.entities.emailMessage.SimplifiedEmailMessageEntity
+import com.sudoplatform.sudoemail.internal.util.EmailMessageDataProcessor
 import com.sudoplatform.sudoemail.keys.ServiceKeyManager
+import com.sudoplatform.sudoemail.s3.DefaultS3Client
 import com.sudoplatform.sudoemail.types.SymmetricKeyEncryptionAlgorithm
 import com.sudoplatform.sudokeymanager.KeyNotFoundException
 import com.sudoplatform.sudouser.SudoUserClient
 import io.kotlintest.shouldBe
 import io.kotlintest.shouldThrow
 import kotlinx.coroutines.test.runTest
+import org.apache.commons.codec.binary.Base64
 import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -48,7 +56,9 @@ class ScheduleSendDraftMessageUseCaseTest : BaseTests() {
     private val keyId = "symmetricKeyId"
     private val identityId = "identityId"
     private val algorithm = SymmetricKeyEncryptionAlgorithm.AES_CBC_PKCS7PADDING.toString()
-    private val symmetricKeyData = "symmetricKeyData".toByteArray()
+    private val perDraftKeyData = "perDraftKeyData".toByteArray()
+    private val wrappedPerDraftKeyBytes = "wrappedPerDraftKeyData".toByteArray()
+    private val wrappedPerDraftKey = String(Base64.encodeBase64(wrappedPerDraftKeyBytes))
 
     private val sendAt = Date(System.currentTimeMillis() + 86400000) // 1 day in future
 
@@ -63,6 +73,7 @@ class ScheduleSendDraftMessageUseCaseTest : BaseTests() {
             keyId = keyId,
             algorithm = algorithm,
             updatedAt = Date(),
+            wrappedKey = wrappedPerDraftKey,
         )
     }
 
@@ -106,8 +117,17 @@ class ScheduleSendDraftMessageUseCaseTest : BaseTests() {
 
     private val mockServiceKeyManager by before {
         mock<ServiceKeyManager>().stub {
-            on { getSymmetricKeyData(any()) } doReturn symmetricKeyData
+            on { getSymmetricKeyData(any()) } doReturn perDraftKeyData
+            on { decryptWithSymmetricKeyId(any(), any()) } doReturn perDraftKeyData
         }
+    }
+
+    private val mockConfigurationDataService by before {
+        mock<ConfigurationDataService>()
+    }
+
+    private val mockEmailMessageDataProcessor by before {
+        mock<EmailMessageDataProcessor>()
     }
 
     private val useCase by before {
@@ -116,6 +136,8 @@ class ScheduleSendDraftMessageUseCaseTest : BaseTests() {
             emailAddressService = mockEmailAddressService,
             sudoUserClient = mockSudoUserClient,
             serviceKeyManager = mockServiceKeyManager,
+            configurationDataService = mockConfigurationDataService,
+            emailMessageDataProcessor = mockEmailMessageDataProcessor,
             logger = mockLogger,
         )
     }
@@ -129,6 +151,8 @@ class ScheduleSendDraftMessageUseCaseTest : BaseTests() {
             mockSudoUserClient,
             mockServiceKeyManager,
             mockCredentialsProvider,
+            mockConfigurationDataService,
+            mockEmailMessageDataProcessor,
         )
     }
 
@@ -158,6 +182,7 @@ class ScheduleSendDraftMessageUseCaseTest : BaseTests() {
             )
             verify(mockDraftEmailMessageService).getObjectMetadata(any())
             verify(mockServiceKeyManager).getSymmetricKeyData(keyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(keyId, wrappedPerDraftKeyBytes)
             verify(mockSudoUserClient).getCredentialsProvider()
             verify(mockCredentialsProvider).identityId
             verify(mockDraftEmailMessageService).scheduleSend(
@@ -190,6 +215,7 @@ class ScheduleSendDraftMessageUseCaseTest : BaseTests() {
                 },
             )
             verify(mockServiceKeyManager).getSymmetricKeyData(keyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(keyId, wrappedPerDraftKeyBytes)
             verify(mockSudoUserClient).getCredentialsProvider()
             verify(mockCredentialsProvider).identityId
             verify(mockDraftEmailMessageService).scheduleSend(
@@ -295,6 +321,7 @@ class ScheduleSendDraftMessageUseCaseTest : BaseTests() {
                 },
             )
             verify(mockServiceKeyManager).getSymmetricKeyData(keyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(keyId, wrappedPerDraftKeyBytes)
             verify(mockSudoUserClient).getCredentialsProvider()
             verify(mockCredentialsProvider).identityId
             verify(mockDraftEmailMessageService).scheduleSend(any())
@@ -343,6 +370,7 @@ class ScheduleSendDraftMessageUseCaseTest : BaseTests() {
             verify(mockEmailAddressService).get(any())
             verify(mockDraftEmailMessageService).getObjectMetadata(any())
             verify(mockServiceKeyManager).getSymmetricKeyData(keyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(keyId, wrappedPerDraftKeyBytes)
             verify(mockSudoUserClient).getCredentialsProvider()
             verify(mockCredentialsProvider).identityId
             verify(mockDraftEmailMessageService).scheduleSend(
@@ -370,6 +398,7 @@ class ScheduleSendDraftMessageUseCaseTest : BaseTests() {
             verify(mockEmailAddressService).get(any())
             verify(mockDraftEmailMessageService).getObjectMetadata(any())
             verify(mockServiceKeyManager).getSymmetricKeyData(keyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(keyId, wrappedPerDraftKeyBytes)
             verify(mockSudoUserClient).getCredentialsProvider()
             verify(mockCredentialsProvider).identityId
             verify(mockDraftEmailMessageService).scheduleSend(
@@ -397,6 +426,7 @@ class ScheduleSendDraftMessageUseCaseTest : BaseTests() {
             verify(mockEmailAddressService).get(any())
             verify(mockDraftEmailMessageService).getObjectMetadata(any())
             verify(mockServiceKeyManager).getSymmetricKeyData(keyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(keyId, wrappedPerDraftKeyBytes)
             verify(mockSudoUserClient).getCredentialsProvider()
             verify(mockCredentialsProvider).identityId
             verify(mockDraftEmailMessageService).scheduleSend(
@@ -429,6 +459,7 @@ class ScheduleSendDraftMessageUseCaseTest : BaseTests() {
             // Then other operations happen
             verify(mockDraftEmailMessageService).getObjectMetadata(any())
             verify(mockServiceKeyManager).getSymmetricKeyData(keyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(keyId, wrappedPerDraftKeyBytes)
             verify(mockSudoUserClient).getCredentialsProvider()
             verify(mockCredentialsProvider).identityId
             verify(mockDraftEmailMessageService).scheduleSend(any())
@@ -457,6 +488,7 @@ class ScheduleSendDraftMessageUseCaseTest : BaseTests() {
             verify(mockEmailAddressService).get(any())
             verify(mockDraftEmailMessageService).getObjectMetadata(any())
             verify(mockServiceKeyManager).getSymmetricKeyData(any())
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(any(), any())
             verify(mockSudoUserClient).getCredentialsProvider()
             verify(mockCredentialsProvider).identityId
             verify(mockDraftEmailMessageService).scheduleSend(any())
@@ -507,6 +539,7 @@ class ScheduleSendDraftMessageUseCaseTest : BaseTests() {
                 },
             )
             verify(mockServiceKeyManager).getSymmetricKeyData(keyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(keyId, wrappedPerDraftKeyBytes)
             verify(mockSudoUserClient).getCredentialsProvider()
             verify(mockCredentialsProvider).identityId
             verify(mockDraftEmailMessageService).scheduleSend(any())
@@ -539,6 +572,7 @@ class ScheduleSendDraftMessageUseCaseTest : BaseTests() {
             )
             verify(mockDraftEmailMessageService).getObjectMetadata(any())
             verify(mockServiceKeyManager).getSymmetricKeyData(keyId)
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(keyId, wrappedPerDraftKeyBytes)
             verify(mockSudoUserClient).getCredentialsProvider()
             verify(mockCredentialsProvider).identityId
             verify(mockDraftEmailMessageService).scheduleSend(
@@ -546,5 +580,141 @@ class ScheduleSendDraftMessageUseCaseTest : BaseTests() {
                     it.emailAddressId shouldBe customEmailAddressId
                 },
             )
+        }
+
+    @Test
+    fun `execute() should upgrade a legacy draft with no wrapped-key metadata to a per-draft key`() =
+        runTest {
+            val legacyDraftMetadata =
+                DraftMessageObjectMetadata(
+                    keyId = keyId,
+                    algorithm = algorithm,
+                    updatedAt = Date(),
+                    wrappedKey = null,
+                )
+            val sealedLegacyRfc822Data = Base64.encodeBase64(DataFactory.unsealedHeaderDetailsString.toByteArray())
+            val unsealedLegacyRfc822Data = DataFactory.unsealedHeaderDetailsString.toByteArray()
+            val newPerDraftKey = "newPerDraftKey".toByteArray()
+            val newWrappedPerDraftKey = "newWrappedPerDraftKey".toByteArray()
+
+            mockDraftEmailMessageService.stub {
+                onBlocking { getObjectMetadata(any()) } doReturn legacyDraftMetadata
+                onBlocking { get(any()) } doReturn
+                    GetDraftEmailMessageResponse(
+                        s3Key = DefaultS3Client.constructS3KeyForDraftEmailMessage(emailAddressId, draftId),
+                        rfc822Data = sealedLegacyRfc822Data,
+                        keyId = keyId,
+                        updatedAt = Date(),
+                    )
+            }
+            mockServiceKeyManager.stub {
+                on { decryptWithSymmetricKeyId(keyId, Base64.decodeBase64(sealedLegacyRfc822Data)) } doReturn unsealedLegacyRfc822Data
+                on { createRandomData(any()) } doReturn newPerDraftKey
+                on { getCurrentSymmetricKeyId() } doReturn keyId
+                on { encryptWithSymmetricKeyId(keyId, newPerDraftKey) } doReturn newWrappedPerDraftKey
+                on { encryptWithSymmetricKey(newPerDraftKey, unsealedLegacyRfc822Data) } doReturn sealedLegacyRfc822Data
+            }
+            mockEmailMessageDataProcessor.stub {
+                on { parseInternetMessageData(any()) } doReturn
+                    SimplifiedEmailMessageEntity(
+                        from = listOf(mockSenderAddress),
+                        to = listOf(mockExternalRecipientAddress),
+                        cc = emptyList(),
+                        bcc = emptyList(),
+                        subject = "Test Subject",
+                        body = "Test Body",
+                        isHtml = false,
+                        attachments = emptyList(),
+                        inlineAttachments = emptyList(),
+                    )
+            }
+            mockConfigurationDataService.stub {
+                onBlocking { getConfigurationData() } doReturn EntityDataFactory.getConfigurationDataEntity()
+                onBlocking { getConfiguredEmailDomains() } doReturn listOf(mockInternalDomain)
+            }
+
+            val input =
+                ScheduleSendDraftMessageUseCaseInput(
+                    id = draftId,
+                    emailAddressId = emailAddressId,
+                    emailAliasId = null,
+                    sendAt = sendAt,
+                )
+
+            val result = useCase.execute(input)
+
+            result shouldBe scheduledDraftMessageEntity
+
+            verify(mockEmailAddressService).get(any())
+            verify(mockDraftEmailMessageService).getObjectMetadata(any())
+            verify(mockServiceKeyManager).getSymmetricKeyData(keyId)
+            verify(mockDraftEmailMessageService).get(any())
+            verify(mockServiceKeyManager).decryptWithSymmetricKeyId(keyId, Base64.decodeBase64(sealedLegacyRfc822Data))
+            verify(mockConfigurationDataService).getConfigurationData()
+            verify(mockEmailMessageDataProcessor).parseInternetMessageData(unsealedLegacyRfc822Data)
+            verify(mockConfigurationDataService).getConfiguredEmailDomains()
+            verify(mockServiceKeyManager).createRandomData(any())
+            verify(mockServiceKeyManager).getCurrentSymmetricKeyId()
+            verify(mockServiceKeyManager).encryptWithSymmetricKeyId(keyId, newPerDraftKey)
+            verify(mockServiceKeyManager).encryptWithSymmetricKey(newPerDraftKey, unsealedLegacyRfc822Data)
+            verify(mockDraftEmailMessageService).save(
+                check {
+                    it.metadataObject[StringConstants.DRAFT_METADATA_WRAPPED_KEY_NAME] shouldBe
+                        String(Base64.encodeBase64(newWrappedPerDraftKey))
+                },
+            )
+            verify(mockSudoUserClient).getCredentialsProvider()
+            verify(mockCredentialsProvider).identityId
+            verify(mockDraftEmailMessageService).scheduleSend(
+                check { request ->
+                    request.symmetricKey shouldBe newPerDraftKey.encodeBase64String()
+                },
+            )
+        }
+
+    @Test
+    fun `execute() should throw KeyNotFoundException when upgrading a legacy draft whose device key is missing`() =
+        runTest {
+            val legacyDraftMetadata =
+                DraftMessageObjectMetadata(
+                    keyId = keyId,
+                    algorithm = algorithm,
+                    updatedAt = Date(),
+                    wrappedKey = null,
+                )
+            val sealedLegacyRfc822Data = Base64.encodeBase64(DataFactory.unsealedHeaderDetailsString.toByteArray())
+            mockDraftEmailMessageService.stub {
+                onBlocking { getObjectMetadata(any()) } doReturn legacyDraftMetadata
+                onBlocking { get(any()) } doReturn
+                    GetDraftEmailMessageResponse(
+                        s3Key = DefaultS3Client.constructS3KeyForDraftEmailMessage(emailAddressId, draftId),
+                        rfc822Data = sealedLegacyRfc822Data,
+                        keyId = keyId,
+                        updatedAt = Date(),
+                    )
+            }
+            mockServiceKeyManager.stub {
+                on { getSymmetricKeyData(keyId) } doReturn null
+            }
+
+            val input =
+                ScheduleSendDraftMessageUseCaseInput(
+                    id = draftId,
+                    emailAddressId = emailAddressId,
+                    emailAliasId = null,
+                    sendAt = sendAt,
+                )
+
+            val exception =
+                shouldThrow<KeyNotFoundException> {
+                    useCase.execute(input)
+                }
+
+            exception.message shouldBe "Could not find symmetric key $keyId"
+
+            verify(mockEmailAddressService).get(any())
+            verify(mockDraftEmailMessageService).getObjectMetadata(any())
+            verify(mockDraftEmailMessageService).get(any())
+            verify(mockServiceKeyManager).getSymmetricKeyData(keyId)
         }
 }

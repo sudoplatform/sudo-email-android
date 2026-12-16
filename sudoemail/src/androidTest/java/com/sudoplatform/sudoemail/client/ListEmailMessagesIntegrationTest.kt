@@ -561,7 +561,7 @@ class ListEmailMessagesIntegrationTest : BaseIntegrationTest() {
                 when (val listEmailMessages = emailClient.listEmailMessages(listEmailMessagesInput)) {
                     is ListAPIResult.Partial -> {
                         listEmailMessages.result.items.size shouldBe 0
-                        listEmailMessages.result.failed.size shouldBe messageCount * 2
+                        listEmailMessages.result.failed.size shouldBe expectedTotalMessageCount
                         listEmailMessages.result.failed.forEach {
                             it.cause should beInstanceOf<DeviceKeyManager.DeviceKeyManagerException.DecryptionException>()
                         }

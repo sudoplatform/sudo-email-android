@@ -319,7 +319,6 @@ internal class DefaultUseCaseFactory(
             configurationDataService = configurationDataService,
             emailMessageDataProcessor = emailMessageDataProcessor,
             serviceKeyManager = serviceKeyManager,
-            sealingService = sealingService,
             logger = logger,
         )
 
@@ -329,7 +328,7 @@ internal class DefaultUseCaseFactory(
             emailAddressService = emailAddressService,
             emailMessageDataProcessor = emailMessageDataProcessor,
             emailCryptoService = emailCryptoService,
-            sealingService = sealingService,
+            serviceKeyManager = serviceKeyManager,
             logger = logger,
         )
 
@@ -340,7 +339,6 @@ internal class DefaultUseCaseFactory(
             configurationDataService = configurationDataService,
             emailMessageDataProcessor = emailMessageDataProcessor,
             serviceKeyManager = serviceKeyManager,
-            sealingService = sealingService,
             logger = logger,
         )
 
@@ -370,7 +368,7 @@ internal class DefaultUseCaseFactory(
             draftEmailMessageService = draftEmailMessageService,
             emailAddressService = emailAddressService,
             logger = logger,
-            sealingService = sealingService,
+            serviceKeyManager = serviceKeyManager,
             emailMessageDataProcessor = emailMessageDataProcessor,
             emailCryptoService = emailCryptoService,
         )
@@ -380,7 +378,7 @@ internal class DefaultUseCaseFactory(
             draftEmailMessageService = draftEmailMessageService,
             emailAddressService = emailAddressService,
             logger = logger,
-            sealingService = sealingService,
+            serviceKeyManager = serviceKeyManager,
             emailMessageDataProcessor = emailMessageDataProcessor,
             emailCryptoService = emailCryptoService,
         )
@@ -391,6 +389,8 @@ internal class DefaultUseCaseFactory(
             emailAddressService = emailAddressService,
             serviceKeyManager = serviceKeyManager,
             sudoUserClient = sudoUserClient,
+            configurationDataService = configurationDataService,
+            emailMessageDataProcessor = emailMessageDataProcessor,
             logger = logger,
         )
 

@@ -259,6 +259,7 @@ internal object ErrorTransformer {
                 )
             is CancellationException,
             is SudoEmailClient.EmailMessageException,
+            is KeyNotFoundException,
             -> e
 
             is AddressException ->

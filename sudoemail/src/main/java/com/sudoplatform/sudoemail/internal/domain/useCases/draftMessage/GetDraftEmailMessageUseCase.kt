@@ -9,16 +9,16 @@ package com.sudoplatform.sudoemail.internal.domain.useCases.draftMessage
 import com.sudoplatform.sudoemail.SudoEmailClient
 import com.sudoplatform.sudoemail.internal.data.common.StringConstants
 import com.sudoplatform.sudoemail.internal.data.common.transformers.ErrorTransformer
-import com.sudoplatform.sudoemail.internal.data.draftMessage.transformers.DraftEmailMessageTransformer
+import com.sudoplatform.sudoemail.internal.data.draftMessage.mechanisms.DraftSealingMechanism
 import com.sudoplatform.sudoemail.internal.domain.entities.draftMessage.DraftEmailMessageService
 import com.sudoplatform.sudoemail.internal.domain.entities.draftMessage.DraftEmailMessageWithContentEntity
 import com.sudoplatform.sudoemail.internal.domain.entities.draftMessage.GetDraftEmailMessageRequest
 import com.sudoplatform.sudoemail.internal.domain.entities.emailAddress.EmailAddressService
 import com.sudoplatform.sudoemail.internal.domain.entities.emailAddress.GetEmailAddressRequest
 import com.sudoplatform.sudoemail.internal.util.EmailMessageDataProcessor
+import com.sudoplatform.sudoemail.keys.ServiceKeyManager
 import com.sudoplatform.sudoemail.s3.DefaultS3Client
 import com.sudoplatform.sudoemail.secure.EmailCryptoService
-import com.sudoplatform.sudoemail.secure.SealingService
 import com.sudoplatform.sudoemail.secure.types.LEGACY_BODY_CONTENT_ID
 import com.sudoplatform.sudoemail.secure.types.LEGACY_KEY_EXCHANGE_CONTENT_ID
 import com.sudoplatform.sudoemail.secure.types.SecureEmailAttachmentType
@@ -44,7 +44,9 @@ internal data class GetDraftEmailMessageUseCaseInput(
  * This use case handles retrieving and decrypting a draft email message from S3.
  *
  * @property draftEmailMessageService [DraftEmailMessageService] Service for draft message operations.
- * @property sealingService [SealingService] Service for unsealing/decrypting data.
+ * @property serviceKeyManager [ServiceKeyManager] Manager for raw symmetric key decryption, used to
+ *  unseal a draft's body, whether sealed with a per-draft key or (for a legacy draft) directly
+ *  with the device key.
  * @property emailMessageDataProcessor [EmailMessageDataProcessor] Processor for email message data.
  * @property emailCryptoService [EmailCryptoService] Service for email cryptographic operations.
  * @property logger [Logger] Logger for debugging.
@@ -53,7 +55,7 @@ internal data class GetDraftEmailMessageUseCaseInput(
  */
 internal class GetDraftEmailMessageUseCase(
     private val draftEmailMessageService: DraftEmailMessageService,
-    private val sealingService: SealingService,
+    private val serviceKeyManager: ServiceKeyManager,
     private val emailMessageDataProcessor: EmailMessageDataProcessor,
     private val emailCryptoService: EmailCryptoService,
     private val logger: Logger,
@@ -90,11 +92,20 @@ internal class GetDraftEmailMessageUseCase(
             )
         try {
             var unsealedRfc822Data =
-                DraftEmailMessageTransformer.toDecodedAndDecryptedRfc822Data(
-                    sealingService,
-                    draftMessageInfo.rfc822Data,
-                    draftMessageInfo.keyId,
-                )
+                if (draftMessageInfo.wrappedKey != null) {
+                    DraftSealingMechanism.unsealBodyWithPerDraftKey(
+                        serviceKeyManager = serviceKeyManager,
+                        keyId = draftMessageInfo.keyId,
+                        wrappedKey = draftMessageInfo.wrappedKey,
+                        sealedRfc822Data = draftMessageInfo.rfc822Data,
+                    )
+                } else {
+                    DraftSealingMechanism.unsealLegacyBody(
+                        serviceKeyManager = serviceKeyManager,
+                        keyId = draftMessageInfo.keyId,
+                        sealedRfc822Data = draftMessageInfo.rfc822Data,
+                    )
+                }
             val parsedMessage = emailMessageDataProcessor.parseInternetMessageData(unsealedRfc822Data)
 
             // Check if the draft is E2EE encrypted, and if so, decrypt it

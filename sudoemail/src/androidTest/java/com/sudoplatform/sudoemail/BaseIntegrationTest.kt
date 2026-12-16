@@ -11,13 +11,16 @@ import android.net.Uri
 import android.os.StrictMode
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import com.amazonaws.util.Base64
 import com.sudoplatform.sudoapiclient.ApiClientManager
 import com.sudoplatform.sudoemail.BaseIntegrationTest.Companion.cachedEmailDomains
 import com.sudoplatform.sudoemail.BaseIntegrationTest.Companion.fini
 import com.sudoplatform.sudoemail.api.ApiClient
 import com.sudoplatform.sudoemail.graphql.type.S3EmailObjectInput
+import com.sudoplatform.sudoemail.internal.data.common.StringConstants
 import com.sudoplatform.sudoemail.internal.data.common.transformers.ErrorTransformer
 import com.sudoplatform.sudoemail.internal.util.DefaultEmailMessageDataProcessor
+import com.sudoplatform.sudoemail.keys.DefaultServiceKeyManager
 import com.sudoplatform.sudoemail.s3.DefaultS3Client
 import com.sudoplatform.sudoemail.types.EmailAddress
 import com.sudoplatform.sudoemail.types.EmailAlias
@@ -30,6 +33,7 @@ import com.sudoplatform.sudoemail.types.ListAPIResult
 import com.sudoplatform.sudoemail.types.PartialEmailMessage
 import com.sudoplatform.sudoemail.types.PartialResult
 import com.sudoplatform.sudoemail.types.SendEmailMessageResult
+import com.sudoplatform.sudoemail.types.SymmetricKeyEncryptionAlgorithm
 import com.sudoplatform.sudoemail.types.inputs.CreateDraftEmailMessageInput
 import com.sudoplatform.sudoemail.types.inputs.GetEmailAddressInput
 import com.sudoplatform.sudoemail.types.inputs.GetEmailMessageInput
@@ -205,6 +209,40 @@ abstract class BaseIntegrationTest {
         @JvmStatic
         protected val s3TransientClient by lazy {
             DefaultS3Client(context, userClient, clientConfig.region, clientConfig.transientBucket, logger)
+        }
+
+        /**
+         * S3 client for the email bucket where drafts (among other things) are stored. Used by
+         * [overwriteDraftAsLegacyFormat] to write a draft's S3 object directly, bypassing the
+         * normal create/get/update draft use cases, e.g. to simulate a legacy (pre-per-draft-key)
+         * draft. Private because its type ([DefaultS3Client]) is fine to expose, but it is kept
+         * alongside [serviceKeyManager] (which cannot be exposed - see below) for symmetry.
+         */
+        @JvmStatic
+        private val s3EmailClient by lazy {
+            DefaultS3Client(context, userClient, clientConfig.region, clientConfig.emailBucket, logger)
+        }
+
+        /**
+         * A [DefaultServiceKeyManager] using the same key namespace and database as [emailClient]'s
+         * internal key manager (see [SudoEmailClient.DEFAULT_KEY_NAMESPACE] /
+         * [SudoEmailClient.DEFAULT_KEYRING_SERVICE_NAME]), so it reads and seals with the same
+         * on-device symmetric key the client itself uses. Used by [overwriteDraftAsLegacyFormat]
+         * to seal data exactly as the client would, e.g. to simulate a legacy
+         * (pre-per-draft-key) draft. Private (rather than protected) because [DefaultServiceKeyManager]
+         * is an `internal` type in the `main` source set, which cannot be exposed in a
+         * `protected`/public property signature from `androidTest`.
+         */
+        @JvmStatic
+        private val serviceKeyManager by lazy {
+            DefaultServiceKeyManager(
+                keyRingServiceName = SudoEmailClient.DEFAULT_KEYRING_SERVICE_NAME,
+                userClient = userClient,
+                keyManager =
+                    KeyManagerFactory(context).createAndroidKeyManager(
+                        SudoEmailClient.DEFAULT_KEY_NAMESPACE,
+                    ),
+            )
         }
 
         @JvmStatic
@@ -394,6 +432,38 @@ abstract class BaseIntegrationTest {
 
     protected suspend fun getAliasDomains(client: SudoEmailClient): List<String> =
         client.listEmailDomains().filter { it.isAliasDomain }.map { it.domain }
+
+    /**
+     * Overwrites an existing draft's S3 object in place so it looks like a draft that was sealed
+     * directly with the device symmetric key, the way drafts were sealed before per-draft keys
+     * were introduced. The object is left with no `wrapped-key` metadata, matching what a
+     * pre-upgrade draft would have.
+     *
+     * Used by integration tests to exercise the legacy-draft-upgrade path against a live backend
+     * without needing a dedicated legacy fixture.
+     */
+    protected suspend fun overwriteDraftAsLegacyFormat(
+        emailAddressId: String,
+        draftId: String,
+        rfc822Data: ByteArray,
+        emailAliasId: String? = null,
+    ) {
+        val keyId =
+            serviceKeyManager.getCurrentSymmetricKeyId()
+                ?: throw IllegalStateException("No current device symmetric key found")
+        val sealed = serviceKeyManager.encryptWithSymmetricKeyId(keyId, rfc822Data)
+        val uploadData = Base64.encode(sealed)
+
+        val key = DefaultS3Client.constructS3KeyForDraftEmailMessage(emailAddressId, draftId, emailAliasId)
+        s3EmailClient.upload(
+            uploadData,
+            key,
+            mapOf(
+                StringConstants.DRAFT_METADATA_KEY_ID_NAME to keyId,
+                StringConstants.DRAFT_METADATA_ALGORITHM_NAME to SymmetricKeyEncryptionAlgorithm.AES_CBC_PKCS7PADDING.toString(),
+            ),
+        )
+    }
 
     protected suspend fun sendRawEmailMessage(
         emailAddressId: String,

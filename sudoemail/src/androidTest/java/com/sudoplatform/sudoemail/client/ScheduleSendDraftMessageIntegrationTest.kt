@@ -12,11 +12,13 @@ import com.sudoplatform.sudoemail.SudoEmailClient
 import com.sudoplatform.sudoemail.internal.util.DefaultEmailMessageDataProcessor
 import com.sudoplatform.sudoemail.types.EmailAddress
 import com.sudoplatform.sudoemail.types.ScheduledDraftMessageState
+import com.sudoplatform.sudoemail.types.inputs.CancelScheduledDraftMessageInput
 import com.sudoplatform.sudoemail.types.inputs.CreateDraftEmailMessageInput
 import com.sudoplatform.sudoemail.types.inputs.DeleteDraftEmailMessagesInput
 import com.sudoplatform.sudoemail.types.inputs.GetDraftEmailMessageInput
 import com.sudoplatform.sudoemail.types.inputs.ListScheduledDraftMessagesForEmailAddressIdInput
 import com.sudoplatform.sudoemail.types.inputs.ScheduleSendDraftMessageInput
+import io.kotlintest.matchers.string.shouldContain
 import io.kotlintest.shouldBe
 import io.kotlintest.shouldNotBe
 import io.kotlintest.shouldThrow
@@ -274,6 +276,57 @@ class ScheduleSendDraftMessageIntegrationTest : BaseIntegrationTest() {
             response.sendAt shouldBe sendAt
             response.state shouldBe ScheduledDraftMessageState.SCHEDULED
             response.emailAliasId shouldBe alias.id
+        }
+
+    @Test
+    fun scheduleSendDraftMessageShouldUpgradeLegacyDraftToPerDraftKey() =
+        runTest {
+            val sendAt = Date(Date().time + Duration.ofDays(1).toMillis())
+            val ownershipProof = sharedOwnershipProof()
+
+            val emailAddress = provisionEmailAddress(emailClient, ownershipProof)
+            emailAddress shouldNotBe null
+            emailAddressList.add(emailAddress)
+
+            val body = "Hello from a legacy draft"
+            val rfc822Data =
+                DefaultEmailMessageDataProcessor(context).encodeToInternetMessageData(
+                    from = emailAddress.emailAddress,
+                    to = listOf(emailAddress.emailAddress),
+                    body = body,
+                )
+            val createDraftEmailMessageInput = CreateDraftEmailMessageInput(rfc822Data, emailAddress.id)
+            val draftId = emailClient.createDraftEmailMessage(createDraftEmailMessageInput)
+            draftId shouldNotBe null
+
+            // Rewrite the draft's S3 object as if it had been sealed directly with the device
+            // key, as drafts were before per-draft keys existed.
+            overwriteDraftAsLegacyFormat(emailAddress.id, draftId, rfc822Data)
+
+            val input =
+                ScheduleSendDraftMessageInput(
+                    draftId,
+                    emailAddress.id,
+                    null,
+                    sendAt,
+                )
+            val response = emailClient.scheduleSendDraftMessage(input)
+
+            response shouldNotBe null
+            response.id shouldBe draftId
+            response.emailAddressId shouldBe emailAddress.id
+            response.sendAt shouldBe sendAt
+            response.state shouldBe ScheduledDraftMessageState.SCHEDULED
+
+            // The draft should now be readable again, re-sealed under a new per-draft key.
+            val draftMessage = emailClient.getDraftEmailMessage(GetDraftEmailMessageInput(draftId, emailAddress.id))
+            draftMessage shouldNotBe null
+            val draftBodyText = String(draftMessage!!.rfc822Data, Charsets.UTF_8)
+            draftBodyText shouldContain body
+
+            emailClient.cancelScheduledDraftMessage(
+                CancelScheduledDraftMessageInput(draftId, emailAddress.id),
+            )
         }
 
     @Test

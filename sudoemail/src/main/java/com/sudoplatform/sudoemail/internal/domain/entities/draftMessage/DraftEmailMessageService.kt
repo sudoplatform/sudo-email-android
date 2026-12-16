@@ -110,12 +110,16 @@ internal data class ListScheduledDraftMessagesForEmailAddressIdInputRequest(
  * @property rfc822Data [ByteArray] The RFC822 formatted email message data.
  * @property keyId [String] The identifier of the key used to encrypt the message.
  * @property updatedAt [Date] The date and time when the draft was last updated.
+ * @property wrappedKey [String?] The Base64-encoded per-draft symmetric key, wrapped with the
+ *  device's current symmetric key, if the draft was sealed with a per-draft key. `null` for
+ *  drafts sealed directly with the device's symmetric key (pre-per-draft-key drafts).
  */
 internal data class GetDraftEmailMessageResponse(
     val s3Key: String,
     val rfc822Data: ByteArray,
     val keyId: String,
     val updatedAt: Date,
+    val wrappedKey: String? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -174,11 +178,15 @@ internal data class ListDraftEmailMessagesWithContentItem(
  * @property keyId [String] The identifier of the key used to encrypt the message.
  * @property algorithm [String] The encryption algorithm used.
  * @property updatedAt [Date] The date and time when the draft was last updated.
+ * @property wrappedKey [String?] The Base64-encoded per-draft symmetric key, wrapped with the
+ *  device's current symmetric key, if the draft was sealed with a per-draft key. `null` for
+ *  drafts sealed directly with the device's symmetric key (pre-per-draft-key drafts).
  */
 internal data class DraftMessageObjectMetadata(
     val keyId: String,
     val algorithm: String,
     val updatedAt: Date,
+    val wrappedKey: String? = null,
 )
 
 /**

@@ -69,14 +69,15 @@ internal class GraphQLS3DraftEmailMessageService(
         logger.debug("GraphQLS3DraftEmailMessageService: getDraftEmailMessage $input")
 
         try {
-            val (keyId, _, updatedAt) = getObjectMetadata(input.s3Key)
+            val objectMetadata = getObjectMetadata(input.s3Key)
             val sealedRfc822Data = s3EmailClient.download(input.s3Key)
 
             return GetDraftEmailMessageResponse(
                 s3Key = input.s3Key,
                 rfc822Data = sealedRfc822Data,
-                keyId = keyId,
-                updatedAt = updatedAt,
+                keyId = objectMetadata.keyId,
+                updatedAt = objectMetadata.updatedAt,
+                wrappedKey = objectMetadata.wrappedKey,
             )
         } catch (e: Throwable) {
             logger.error(e.message)
@@ -172,11 +173,13 @@ internal class GraphQLS3DraftEmailMessageService(
                     ?: throw SudoEmailClient.EmailMessageException.UnsealingException(
                         StringConstants.S3_ALGORITHM_ERROR_MSG,
                     )
+            val wrappedKey = metadata.userMetadata[StringConstants.DRAFT_METADATA_WRAPPED_KEY_NAME]
             val updatedAt = metadata.lastModified
             return DraftMessageObjectMetadata(
                 keyId,
                 algorithm,
                 updatedAt,
+                wrappedKey,
             )
         } catch (e: Throwable) {
             logger.error(e.message)

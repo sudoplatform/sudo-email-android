@@ -16,7 +16,6 @@ import com.sudoplatform.sudoemail.internal.domain.entities.emailAddress.GetEmail
 import com.sudoplatform.sudoemail.internal.util.EmailMessageDataProcessor
 import com.sudoplatform.sudoemail.keys.ServiceKeyManager
 import com.sudoplatform.sudoemail.s3.DefaultS3Client
-import com.sudoplatform.sudoemail.secure.SealingService
 import com.sudoplatform.sudokeymanager.KeyNotFoundException
 import com.sudoplatform.sudologging.Logger
 
@@ -62,7 +61,6 @@ internal data class UpdateDraftEmailMessageUseCaseInput(
  * @property configurationDataService [ConfigurationDataService] Service for configuration data.
  * @property emailMessageDataProcessor [EmailMessageDataProcessor] Processor for email message data.
  * @property serviceKeyManager [ServiceKeyManager] Manager for encryption keys.
- * @property sealingService [SealingService] Service for sealing/encrypting data.
  * @property logger [Logger] Logger for debugging.
  * @property saveDraftEmailMessageUseCase [SaveDraftEmailMessageUseCase] Use case for saving draft email messages.
  */
@@ -72,7 +70,6 @@ internal class UpdateDraftEmailMessageUseCase(
     private val configurationDataService: ConfigurationDataService,
     private val emailMessageDataProcessor: EmailMessageDataProcessor,
     private val serviceKeyManager: ServiceKeyManager,
-    private val sealingService: SealingService,
     private val logger: Logger,
     private val saveDraftEmailMessageUseCase: SaveDraftEmailMessageUseCase =
         SaveDraftEmailMessageUseCase(
@@ -80,7 +77,7 @@ internal class UpdateDraftEmailMessageUseCase(
             emailAddressService = emailAddressService,
             emailMessageDataProcessor = emailMessageDataProcessor,
             configurationDataService = configurationDataService,
-            sealingService = sealingService,
+            serviceKeyManager = serviceKeyManager,
             logger = logger,
         ),
 ) {
@@ -108,21 +105,25 @@ internal class UpdateDraftEmailMessageUseCase(
                 input.emailAliasId,
             )
 
-        draftEmailMessageService.get(
-            GetDraftEmailMessageRequest(
-                s3Key = s3Key,
-            ),
-        )
+        val existingDraft =
+            draftEmailMessageService.get(
+                GetDraftEmailMessageRequest(
+                    s3Key = s3Key,
+                ),
+            )
 
-        val symmetricKeyId =
-            this.serviceKeyManager.getCurrentSymmetricKeyId()
-                ?: throw KeyNotFoundException(StringConstants.SYMMETRIC_KEY_NOT_FOUND_ERROR_MSG)
+        val existingMetadataObject =
+            mutableMapOf(
+                StringConstants.DRAFT_METADATA_KEY_ID_NAME to existingDraft.keyId,
+            ).apply {
+                existingDraft.wrappedKey?.let { put(StringConstants.DRAFT_METADATA_WRAPPED_KEY_NAME, it) }
+            }
 
         saveDraftEmailMessageUseCase.execute(
             SaveDraftEmailMessageUseCaseInput(
                 rfc822Data = input.rfc822Data,
-                symmetricKeyId = symmetricKeyId,
                 s3Key = s3Key,
+                existingMetadataObject = existingMetadataObject,
             ),
         )
         return input.draftId

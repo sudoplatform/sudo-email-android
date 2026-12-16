@@ -20,6 +20,7 @@ object StringConstants {
     const val DRAFT_METADATA_KEY_ID_NAME = "key-id"
     const val DRAFT_METADATA_LEGACY_KEY_ID_NAME = "keyId"
     const val DRAFT_METADATA_ALGORITHM_NAME = "algorithm"
+    const val DRAFT_METADATA_WRAPPED_KEY_NAME = "wrapped-key"
 
     /** Exception messages */
     const val UNSEAL_EMAIL_ADDRESS_ERROR_MSG = "Unable to unseal email address data"

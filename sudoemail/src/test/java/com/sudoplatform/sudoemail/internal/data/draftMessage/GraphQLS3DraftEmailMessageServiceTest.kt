@@ -306,6 +306,47 @@ class GraphQLS3DraftEmailMessageServiceTest : BaseTests() {
             result.rfc822Data shouldBe rfc822Data
             result.keyId shouldBe mockSymmetricKeyId
             result.updatedAt shouldBe updatedAt
+            result.wrappedKey shouldBe null
+
+            verify(mockS3Client).getObjectMetadata(s3Key)
+            verify(mockS3Client).download(s3Key)
+        }
+
+    @Test
+    fun `getDraftEmailMessage() should return the wrapped per-draft key when present`() =
+        runTest {
+            val rfc822Data = "RFC822 data content".toByteArray()
+            val updatedAt = Date()
+            val wrappedKey = "wrapped-per-draft-key-base64"
+            val metadata =
+                ObjectMetadata().apply {
+                    userMetadata =
+                        mapOf(
+                            StringConstants.DRAFT_METADATA_KEY_ID_NAME to mockSymmetricKeyId,
+                            StringConstants.DRAFT_METADATA_ALGORITHM_NAME to
+                                SymmetricKeyEncryptionAlgorithm.AES_CBC_PKCS7PADDING.toString(),
+                            StringConstants.DRAFT_METADATA_WRAPPED_KEY_NAME to wrappedKey,
+                        )
+                    lastModified = updatedAt
+                }
+
+            mockS3Client.stub {
+                onBlocking { getObjectMetadata(any(), any()) } doReturn metadata
+                onBlocking { download(any(), any()) } doReturn rfc822Data
+            }
+
+            val request =
+                GetDraftEmailMessageRequest(
+                    s3Key = s3Key,
+                )
+
+            val result = instanceUnderTest.get(request)
+
+            result.s3Key shouldBe s3Key
+            result.rfc822Data shouldBe rfc822Data
+            result.keyId shouldBe mockSymmetricKeyId
+            result.updatedAt shouldBe updatedAt
+            result.wrappedKey shouldBe wrappedKey
 
             verify(mockS3Client).getObjectMetadata(s3Key)
             verify(mockS3Client).download(s3Key)
@@ -445,6 +486,68 @@ class GraphQLS3DraftEmailMessageServiceTest : BaseTests() {
             shouldThrow<SudoEmailClient.EmailMessageException.EmailMessageNotFoundException> {
                 instanceUnderTest.get(request)
             }
+
+            verify(mockS3Client).getObjectMetadata(s3Key)
+        }
+
+    /** Start getObjectMetadata tests **/
+
+    @Test
+    fun `getObjectMetadata() should return wrappedKey null when metadata has no wrapped-key entry`() =
+        runTest {
+            val updatedAt = Date()
+            val metadata =
+                ObjectMetadata().apply {
+                    userMetadata =
+                        mapOf(
+                            StringConstants.DRAFT_METADATA_KEY_ID_NAME to mockSymmetricKeyId,
+                            StringConstants.DRAFT_METADATA_ALGORITHM_NAME to
+                                SymmetricKeyEncryptionAlgorithm.AES_CBC_PKCS7PADDING.toString(),
+                        )
+                    lastModified = updatedAt
+                }
+
+            mockS3Client.stub {
+                onBlocking { getObjectMetadata(any(), any()) } doReturn metadata
+            }
+
+            val result = instanceUnderTest.getObjectMetadata(s3Key)
+
+            result.keyId shouldBe mockSymmetricKeyId
+            result.algorithm shouldBe SymmetricKeyEncryptionAlgorithm.AES_CBC_PKCS7PADDING.toString()
+            result.updatedAt shouldBe updatedAt
+            result.wrappedKey shouldBe null
+
+            verify(mockS3Client).getObjectMetadata(s3Key)
+        }
+
+    @Test
+    fun `getObjectMetadata() should return the wrapped per-draft key when present`() =
+        runTest {
+            val updatedAt = Date()
+            val wrappedKey = "wrapped-per-draft-key-base64"
+            val metadata =
+                ObjectMetadata().apply {
+                    userMetadata =
+                        mapOf(
+                            StringConstants.DRAFT_METADATA_KEY_ID_NAME to mockSymmetricKeyId,
+                            StringConstants.DRAFT_METADATA_ALGORITHM_NAME to
+                                SymmetricKeyEncryptionAlgorithm.AES_CBC_PKCS7PADDING.toString(),
+                            StringConstants.DRAFT_METADATA_WRAPPED_KEY_NAME to wrappedKey,
+                        )
+                    lastModified = updatedAt
+                }
+
+            mockS3Client.stub {
+                onBlocking { getObjectMetadata(any(), any()) } doReturn metadata
+            }
+
+            val result = instanceUnderTest.getObjectMetadata(s3Key)
+
+            result.keyId shouldBe mockSymmetricKeyId
+            result.algorithm shouldBe SymmetricKeyEncryptionAlgorithm.AES_CBC_PKCS7PADDING.toString()
+            result.updatedAt shouldBe updatedAt
+            result.wrappedKey shouldBe wrappedKey
 
             verify(mockS3Client).getObjectMetadata(s3Key)
         }

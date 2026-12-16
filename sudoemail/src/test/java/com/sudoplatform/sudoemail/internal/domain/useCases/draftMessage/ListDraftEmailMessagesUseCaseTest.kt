@@ -15,8 +15,8 @@ import com.sudoplatform.sudoemail.internal.domain.entities.emailAddress.EmailAdd
 import com.sudoplatform.sudoemail.internal.domain.entities.emailAddress.ListEmailAddressesOutput
 import com.sudoplatform.sudoemail.internal.domain.entities.emailAddress.ListEmailAddressesRequest
 import com.sudoplatform.sudoemail.internal.util.EmailMessageDataProcessor
+import com.sudoplatform.sudoemail.keys.ServiceKeyManager
 import com.sudoplatform.sudoemail.secure.EmailCryptoService
-import com.sudoplatform.sudoemail.secure.SealingService
 import io.kotlintest.shouldBe
 import io.kotlintest.shouldThrow
 import kotlinx.coroutines.test.runTest
@@ -106,8 +106,8 @@ class ListDraftEmailMessagesUseCaseTest : BaseTests() {
         }
     }
 
-    private val mockSealingService by before {
-        mock<SealingService>()
+    private val mockServiceKeyManager by before {
+        mock<ServiceKeyManager>()
     }
 
     private val mockEmailMessageDataProcessor by before {
@@ -135,7 +135,7 @@ class ListDraftEmailMessagesUseCaseTest : BaseTests() {
         ListDraftEmailMessagesUseCase(
             draftEmailMessageService = mockDraftEmailMessageService,
             emailAddressService = mockEmailAddressService,
-            sealingService = mockSealingService,
+            serviceKeyManager = mockServiceKeyManager,
             emailMessageDataProcessor = mockEmailMessageDataProcessor,
             emailCryptoService = mockEmailCryptoService,
             logger = mockLogger,
@@ -149,7 +149,7 @@ class ListDraftEmailMessagesUseCaseTest : BaseTests() {
         verifyNoMoreInteractions(
             mockDraftEmailMessageService,
             mockEmailAddressService,
-            mockSealingService,
+            mockServiceKeyManager,
             mockEmailMessageDataProcessor,
             mockEmailCryptoService,
             mockGetDraftEmailMessageUseCase,
